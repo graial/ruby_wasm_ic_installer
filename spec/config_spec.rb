@@ -34,6 +34,63 @@ RSpec.describe RubyWasmIcInstaller::Config do
     expect(described_class.default_path("/p")).to eq("/p/.ruby_wasm_ic_installer.yml")
   end
 
+  it "reads exclude: as a map of gem name to reason" do
+    c = read("exclude:\n  nokogiri: HTML parsing isn't used on the canister\n  sqlite3: no database\n")
+    expect(c.exclude).to eq("nokogiri" => "HTML parsing isn't used on the canister", "sqlite3" => "no database")
+    expect(read("").exclude).to eq({})
+  end
+
+  it "reads exclude: from a file beside the config, taking each gem's why: and ignoring its other keys" do
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "excluded_gems.yml"), <<~YAML)
+        nokogiri:
+          why: HTML parsing isn't used on the canister
+          blocks: [rails-html-sanitizer]
+          except: []
+          stand_in: lib/stand_ins/rails-html-sanitizer.rb
+        sqlite3:
+          why: no database
+      YAML
+      path = File.join(dir, described_class::FILE)
+      File.write(path, "exclude: excluded_gems.yml\n")
+      expect(described_class.read(path).exclude)
+        .to eq("nokogiri" => "HTML parsing isn't used on the canister", "sqlite3" => "no database")
+    end
+  end
+
+  it "refuses an exclude: it cannot read" do
+    expect { read("exclude: [nokogiri]\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude must be a map of gem name to reason, or a file/)
+    expect { read("exclude: {nokogiri: 3}\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude: nokogiri needs a reason/)
+    expect { read("exclude: missing.yml\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude: no file at .*missing.yml/)
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "x.yml"), "nokogiri:\n  blocks: []\n")
+      path = File.join(dir, described_class::FILE)
+      File.write(path, "exclude: x.yml\n")
+      expect { described_class.read(path) }.to raise_error(RubyWasmIcInstaller::Error, /x.yml: nokogiri needs a why:/)
+      File.write(File.join(dir, "x.yml"), "- nokogiri\n")
+      expect { described_class.read(path) }.to raise_error(RubyWasmIcInstaller::Error, /x.yml must be a YAML mapping of gem names/)
+      File.write(File.join(dir, "x.yml"), "a: [\n")
+      expect { described_class.read(path) }.to raise_error(RubyWasmIcInstaller::Error, /x.yml is not valid YAML/)
+    end
+  end
+
+  it "reads keep:, 3 when absent" do
+    expect(read("keep: 5\n").keep).to eq(5)
+    expect(read("").keep).to eq(3)
+    expect { read("keep: 0\n") }.to raise_error(RubyWasmIcInstaller::Error, /keep must be a whole number of generations, 1 or more/)
+    expect { read("keep: all\n") }.to raise_error(RubyWasmIcInstaller::Error, /keep must be a whole number/)
+  end
+
+  it "reads application: as a folder relative to the config's folder" do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, described_class::FILE)
+      File.write(path, "application: rails\n")
+      expect(described_class.read(path).application).to eq(File.join(dir, "rails"))
+    end
+    expect(read("").application).to be_nil
+    expect { read("application: [rails]\n") }.to raise_error(RubyWasmIcInstaller::Error, /application must be one folder/)
+  end
+
   it "refuses what it cannot read" do
     expect { read("build: huge\n") }.to raise_error(RubyWasmIcInstaller::Error, /build must be one of minimal, full/)
     expect { read("release: soon\n") }.to raise_error(RubyWasmIcInstaller::Error, /release must be a version/)

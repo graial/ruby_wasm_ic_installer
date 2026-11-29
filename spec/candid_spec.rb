@@ -23,6 +23,9 @@ RSpec.describe RubyWasmIcInstaller::Candid do
       expect(c.install_commit(gems: %w[rack-3.1.8 roda-3.109.0])).to eq(hex.("commit_gems"))
       expect(c.install_commit(gems: [], setup: { generation: 7, load_paths: %w[rack-3.1.8/lib roda-3.109.0/lib] }))
         .to eq(hex.("commit_setup"))
+      expect(c.install_commit(gems: ["application/3f9a1c0e2b7d"],
+                              setup: { generation: 8, load_paths: %w[rack-3.1.8/lib], application: "3f9a1c0e2b7d" }))
+        .to eq(hex.("commit_setup_application"))
     end
 
     it "encodes a text argument and no arguments" do

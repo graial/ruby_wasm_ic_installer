@@ -22,9 +22,9 @@ RSpec.describe RubyWasmIcInstaller::Canister do
   def refused(&blk) = expect(&blk).to(raise_error(IC::Refusal))
   def gems_dir = File.join(@data, "gems")
 
-  describe "installed, as protocol 4" do
+  describe "installed, as protocol 5" do
     it "reports the protocol, the builder's Build, Release and linked extensions when it says them, and no load failures" do
-      expect(installed).to include(protocol: 4, build: nil, release: nil, linked: nil, load_failures: [])
+      expect(installed).to include(protocol: 5, build: nil, release: nil, linked: nil, load_failures: [])
       IC.const_set(:BUILD, "full")
       IC.const_set(:RELEASE, "0.0.0")
       IC.const_set(:LINKED_EXTENSIONS, %w[json/ext/parser stringio].freeze)
@@ -52,6 +52,136 @@ RSpec.describe RubyWasmIcInstaller::Canister do
       expect(installed[:boot]).to eq("failed TypeError: first")
       described_class.boot!
       expect(installed[:boot]).to be_nil
+    end
+  end
+
+  describe "the generations that ran" do
+    def gen(n, paths = []) = commit([], { generation: n, load_paths: paths })
+
+    it "are none until a setup boots" do
+      expect(installed[:history]).to eq([])
+      gen(1)
+      expect(installed[:history]).to eq([])
+    end
+
+    it "record each generation a boot loaded, with the Build and Release it booted under and its Boot outcome" do
+      put(["rack-3.1.8/lib/rack.rb", ""])
+      commit(["rack-3.1.8"], { generation: 1, load_paths: ["rack-3.1.8/lib"] })
+      IC.const_set(:BUILD, "full")
+      IC.const_set(:RELEASE, "0.15.0")
+      described_class.boot!
+      expect(installed[:history]).to eq([{ generation: 1, build: "full", release: "0.15.0", boot: nil,
+                                           load_paths: ["rack-3.1.8/lib"], application: nil }])
+      described_class.boot_finished
+      expect(installed[:history].first).to include(boot: "booted", load_paths: ["rack-3.1.8/lib"])
+    ensure
+      %i[BUILD RELEASE].each { IC.send(:remove_const, _1) if IC.const_defined?(_1) }
+    end
+
+    it "list the newest first, once each: a generation booted again keeps its latest boot" do
+      gen(1)
+      described_class.boot!
+      described_class.boot_finished(RuntimeError.new("no\tdatabase\nat all"))
+      gen(2)
+      described_class.boot!
+      described_class.boot_finished
+      expect(installed[:history].map { _1.values_at(:generation, :boot) })
+        .to eq([[2, "booted"], [1, "failed RuntimeError: no database"]])
+      gen(3)
+      described_class.boot!
+      described_class.boot_finished(RuntimeError.new("later"))
+      write_setup_again = ->(n) { File.write(File.join(@data, "setup.rb"), File.read(File.join(@data, "setup.rb")).gsub(/\b3\b/, n.to_s)) }
+      write_setup_again.(1)
+      described_class.boot!
+      described_class.boot_finished
+      expect(installed[:history].map { _1.values_at(:generation, :boot) })
+        .to eq([[1, "booted"], [3, "failed RuntimeError: later"], [2, "booted"]])
+      expect(installed[:history].map { _1[:load_paths] }).to all(eq([]))
+    end
+
+    it "keep the last #{k::HISTORY_MAX}" do
+      (1..k::HISTORY_MAX + 2).each do |n|
+        gen(n)
+        described_class.boot!
+      end
+      expect(installed[:history].map { _1[:generation] }).to eq((3..k::HISTORY_MAX + 2).to_a.reverse)
+    end
+
+    it "never fail the boot: a history the canister cannot write is left as it is" do
+      Dir.mkdir(File.join(@data, "history"))
+      gen(1)
+      expect { described_class.boot! }.not_to raise_error
+      expect(described_class.running_generation).to eq(1)
+      expect(installed[:history]).to eq([])
+    end
+  end
+
+  describe "the Installed Application" do
+    d1 = "3f9a1c0e2b7d"
+    d2 = "8e02d4a61c95"
+    def app_dir = File.join(@data, "application")
+
+    def install_app(digest, files = { "config.ru" => "run App\n" })
+      put(*files.map { |p, b| ["application/#{digest}/#{p}", b] })
+      commit(["application/#{digest}"])
+    end
+
+    it "arrives in .partial, is committed into its own folder, and is listed by its digest" do
+      put(["application/#{d1}/config/application.rb", "class App; end\n"])
+      expect(File.read(File.join(app_dir, ".partial", d1, "config/application.rb"))).to eq("class App; end\n")
+      expect(installed).to include(partial: ["application/#{d1}"], applications: [])
+      expect(commit(["application/#{d1}"])).to eq("committed 1 gems")
+      expect(installed).to include(partial: [], applications: [d1])
+      expect(File.file?(File.join(app_dir, d1, "config/application.rb"))).to be(true)
+    end
+
+    it "refuses a path or a name that isn't an application digest" do
+      refused { put(["application/notadigest/config.ru", ""]) }
+      refused { put(["application/#{d1}", ""]) }
+      refused { commit(["application/#{d1}"]) }
+      install_app(d1)
+      refused { install_app(d1) }
+      refused { install_remove("application/../gems") }
+    end
+
+    it "is named by the setup, loaded at boot, and given to the Application as application_dir" do
+      expect(described_class.application_dir).to be_nil
+      install_app(d1)
+      commit([], { generation: 1, load_paths: [], application: d1 })
+      expect(installed).to include(application: d1, running_application: nil)
+      described_class.boot!
+      expect(described_class.application_dir).to eq(File.join(app_dir, d1))
+      expect(installed).to include(application: d1, running_application: d1)
+      expect(installed[:history].first).to include(generation: 1, application: d1)
+    end
+
+    it "refuses a setup naming an application that isn't installed" do
+      refused { commit([], { generation: 1, load_paths: [], application: d1 }) }
+      refused { commit([], { generation: 1, load_paths: [], application: "../gems" }) }
+    end
+
+    it "keeps the gems' load paths apart from the application in the setup file" do
+      put(["rack-3.1.8/lib/rack.rb", ""])
+      commit(["rack-3.1.8"])
+      install_app(d1)
+      commit([], { generation: 1, load_paths: ["rack-3.1.8/lib"], application: d1 })
+      expect(installed).to include(load_paths: ["rack-3.1.8/lib"], application: d1)
+    end
+
+    it "is removed only when neither the running boot nor the pending setup names it, or from .partial" do
+      install_app(d1)
+      commit([], { generation: 1, load_paths: [], application: d1 })
+      described_class.boot!
+      install_app(d2)
+      commit([], { generation: 2, load_paths: [], application: d2 })
+      refused { install_remove("application/#{d1}") }
+      refused { install_remove("application/#{d2}") }
+      described_class.boot!
+      expect(install_remove("application/#{d1}")).to eq("removed application/#{d1}")
+      expect(installed[:applications]).to eq([d2])
+      put(["application/#{d1}/config.ru", ""])
+      expect(install_remove("application/#{d1}")).to eq("removed application/#{d1} from .partial")
+      refused { install_remove("application/#{d1}") }
     end
   end
 

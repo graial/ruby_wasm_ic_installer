@@ -234,7 +234,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       @canister.build = "minimal"
       @canister.release = "0.12.0"
       report = build(config: config("build: full\nrelease: 0.13.0\n")).install(lockfile(%w[rack 3.1.8]))
-      expect(report).to include("canister: protocol 4, build minimal, release 0.12.0",
+      expect(report).to include("canister: protocol 5, build minimal, release 0.12.0",
                                 "transition: the canister runs minimal 0.12.0; this is for full 0.13.0")
     end
 
@@ -336,6 +336,16 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect(st).to include("canister half: protocol 3, which reports no Boot outcome: re-run " \
                             "`ruby_wasm_ic_installer setup` to update it", "load failure: #{failure}")
       expect(st.grep(/\Aboot:/)).to eq([])
+    end
+
+    it "asks for setup on a protocol 4 canister half, which records no generations that ran, and keeps its Boot outcome" do
+      @canister.protocol_four!
+      boot_with_rescued_failure
+      st = build.status
+      expect(st).to include("canister half: protocol 4, which records no generations that ran: re-run " \
+                            "`ruby_wasm_ic_installer setup` to update it")
+      expect(st.grep(/\Agenerations that ran/)).to eq([])
+      expect(build.prune.last).to start_with("nothing to prune")
     end
 
     it "decides install --upgrade the same way" do
@@ -461,7 +471,7 @@ RSpec.describe "gems first, then a new module" do
       canister.release = "0.14.0"
       canister.upgrade!
       expect(require("rack")).to be(true)
-      expect(installer.status).to include("canister: protocol 4, build full, release 0.14.0")
+      expect(installer.status).to include("canister: protocol 5, build full, release 0.14.0")
     end
   end
 end

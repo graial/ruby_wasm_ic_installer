@@ -17,6 +17,10 @@ ruby_wasm_ic_installer install my_app      # send the Gemfile.lock's gems the ca
 icp deploy --mode upgrade                  # they load at the next boot
 ```
 
+It can install the app's own code too, the **Installed
+Application** into `/data` beside the gems. See
+[Installing the Application](#installing-the-application).
+
 ## What it does
 
 **Off chain,** `install` reads the Application's `Gemfile.lock` with Bundler's
@@ -50,8 +54,16 @@ the new setup file; `install` says so and does not upgrade for you.
 ```
 /data/gems/<name>-<version>/lib/...       a complete version
 /data/gems/.partial/<name>-<version>/     a version still arriving
-/data/setup.rb                            the setup file: a generation number and the load paths
+/data/application/<digest>/...            an Installed Application version, complete
+/data/application/.partial/<digest>/      one still arriving
+/data/setup.rb                            the setup file: a generation number, the load paths,
+                                          and the Installed Application
+/data/history                             the generations that ran
 ```
+
+**The Installer owns these paths; everything else in `/data` is the
+Application's** (its own data files, say). A reinstall wipes `/data`, and
+everything installed with it.
 
 A version arrives into `.partial` and is renamed into place when complete, so
 a run that stops half way leaves nothing half-installed (the next run clears
@@ -59,17 +71,31 @@ it and sends the version again). The setup file puts each gem's load path on
 `$LOAD_PATH` at boot, in the lock's order, after `/app` (so anything you pack
 still wins) and before Ruby's own library.
 
-**Removing** a version is never automatic. `prune` removes every version that
-neither the running boot nor the pending setup file names; the canister
-refuses to remove one that either needs (Rack loads files lazily, through
-`autoload`, long after boot). Until you prune, you can go back by installing
-the previous lock again.
+**Generations.** Each setup file is a numbered **generation**. A
+generation **ran** once an upgrade booted it, and the canister half records
+the last 20 that ran, each with the Build and Release it booted under and its
+Boot outcome. `status` shows them:
 
-**Only the canister's controllers** may install, commit or remove: the
-canister asks the IC whether the caller is one. `--identity` chooses who signs;
-whoever can upgrade the canister can install code into it, and no one else.
-`installed` is a public query: anyone can read which generation runs and which
-gem versions are there.
+```
+ruby_wasm_ic_installer status <container-name> 
+
+generations that ran: 9 (full 0.15.0, booted), 8 (full 0.15.0, booted), 7 (full 0.14.0, failed LoadError: ...)
+```
+
+**Removing** a version is never automatic. `prune` removes every version that
+neither the running boot nor the pending setup file names, nor the last
+`keep:` generations that ran (3 unless the config says otherwise), and says
+which generation keeps each one it keeps. The canister refuses to remove one
+the running or pending setup needs (Rack loads files lazily, through
+`autoload`, long after boot).
+
+**Rollback.** `rollback CANISTER [GENERATION]` writes a new generation with
+the contents of one that ran before, by default the immediately previous one;
+it takes effect at the next upgrade, or at once with `--upgrade`.
+`status`. A rollback changes neither the packed Application (that is an 
+`icp deploy` of an older module) nor the Application's own data in `/data`: 
+
+**Only the canister's controllers** may install, commit or remove.
 
 ## Wiring it into an Application: `setup`
 
@@ -84,12 +110,15 @@ ruby_wasm_ic_installer setup my_app [--yes | --check]
 
   ```ruby
   type :InstallFile,   record(path: Text, body: Blob)
-  type :InstallSetup,  record(generation: Nat64, load_paths: Vec[Text])
+  type :InstallSetup,  record(generation: Nat64, load_paths: Vec[Text], application: Opt[Text])
   type :InstallCommit, record(gems: Vec[Text], setup: Opt[:InstallSetup])
+  type :GenerationRan, record(generation: Nat64, build: Opt[Text], release: Opt[Text], boot: Opt[Text],
+                              load_paths: Vec[Text], application: Opt[Text])
   type :Installed,     record(running: Opt[Nat64], pending: Opt[Nat64], gems: Vec[Text], partial: Vec[Text],
                               load_paths: Vec[Text], running_paths: Vec[Text], protocol: Nat64,
                               build: Opt[Text], release: Opt[Text], load_failures: Vec[Text],
-                              linked: Opt[Vec[Text]])
+                              linked: Opt[Vec[Text]], boot: Opt[Text], history: Vec[:GenerationRan],
+                              applications: Vec[Text], application: Opt[Text], running_application: Opt[Text])
   update :install_put,    takes: [Vec[:InstallFile]], returns: Text
   update :install_commit, takes: [:InstallCommit],    returns: Text
   update :install_remove, takes: [Text],              returns: Text
@@ -128,6 +157,85 @@ rescue LoadError
 end
 ```
 
+## Installing the Application
+
+Name one folder of the icp project in `.ruby_wasm_ic_installer.yml`, and
+`install` sends it, whole, as the **Installed Application**:
+
+```yaml
+application: rails      # relative to this file; for a Rails app, the Rails root
+```
+
+```
+my_project/
+├── backend/            the Application: packed, as before, but small
+│   ├── app.rb
+│   ├── ic-interface.rb
+│   └── vendor/ruby_wasm_ic_installer/
+└── rails/              the Installed Application: sent by install
+    ├── app/  config/  lib/  config.ru  Gemfile  Gemfile.lock
+```
+
+- **It sits beside the Application, not inside it,** because the packer packs
+  the Application's folder whole. A folder holding `app.rb`, or inside a
+  folder that does, is refused.
+- **What is sent is what git tracks** (`git ls-files --cached --others
+  --exclude-standard`): tracked files, and new ones `.gitignore` doesn't
+  exclude. `config/master.key` and `config/credentials/*.key` are always 
+  refused. `install --dry-run` lists every file it would send.
+- **`.rb` files get the same magic-comment check as gems;** everything else
+  is sent as bytes. A single file must fit in one call.
+
+
+**Loading it** is your `app.rb`'s job. `RubyWasmIcInstaller::Canister.application_dir`
+is the running generation's folder, or nil before the first install:
+
+```ruby
+# app.rb, after the Installer's block
+dir = RubyWasmIcInstaller::Canister.application_dir
+boot_error = nil
+APP = begin
+  if dir
+    require "rack"
+    Rack::Builder.parse_file(File.join(dir, "config.ru"))  # Rails finds its root from config.ru
+  end
+rescue StandardError, ScriptError => e
+  boot_error = e
+  nil
+end
+RubyWasmIcInstaller::Canister.boot_finished(boot_error)
+# ... and answer "not installed yet" while APP is nil
+```
+
+With `application:` in the config, a boot that doesn't call `boot_finished`
+**fails** `verify` and `install --upgrade`: without it, nothing says whether
+the app loaded. On the canister, skip `bundler/setup`: the setup file has put
+the gems on `$LOAD_PATH` already.
+
+**Please avoid writing into the app files in production.** Changes will be
+overwritten during upgrades. Write to `/data` outside the Installer's paths, 
+and keep Rails' `log/` and `tmp/` out of it (log to stdout).
+
+`status` shows `application: running <digest>; pending <digest> (takes
+effect at the next upgrade)`, and `prune` removes versions as it does gems.
+
+## Excluded Gems
+
+A locked gem the canister doesn't need can be **excluded**: neither sent nor
+refused, and reported as `exclude nokogiri-1.16.7: <reason>`.
+
+```yaml
+exclude:
+  nokogiri: HTML parsing isn't used on the canister
+# or a file beside this one, each top-level key a gem, its why: the reason
+# (other keys, such as blocks: or stand_in:, are ignored)
+exclude: excluded_gems.yml
+```
+
+A name the lock doesn't hold gets a `warning:`, which `--strict` turns into a
+refusal. The Installer traces no dependencies: if something sent still
+requires an Excluded Gem, that shows as a load failure at boot.
+
 ## The target: Build and Release
 
 What a gem needs depends on the module the canister runs: its **Build**
@@ -139,6 +247,9 @@ build: full          # minimal | full
 release: 0.15.0
 verify: [roda, ruby_wasm_ic_rack]    # require names `verify` checks on the canister
 strict: true         # refuse, not warn (see below); or --strict
+application: rails   # the Installed Application (see above)
+exclude: excluded_gems.yml           # Excluded Gems (see above)
+keep: 3              # prune keeps what the last 3 generations that ran name
 ```
 
 Every key is optional. The target is resolved, highest first, from `--build`
@@ -279,6 +390,7 @@ ruby_wasm_ic_installer status  CANISTER [icp options]
 ruby_wasm_ic_installer verify  CANISTER [icp options]
 ruby_wasm_ic_installer verify-init [--lock Gemfile.lock] [--yes]
 ruby_wasm_ic_installer prune   CANISTER [--dry-run] [icp options]
+ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade] [icp options]
 ruby_wasm_ic_installer setup   APP_DIR  [--yes | --check]
 ```
 
@@ -314,14 +426,19 @@ target refuses.
   encodings as the canister's Ruby 3.3.
 - **Two halves, one version.** The canister half is vendored into the
   Application, so it can be older than this gem. `installed` reports a
-  `protocol` number (3 from 0.3.0, 4 from 0.5.0). Against protocol 3 the
+  `protocol` number (3 from 0.3.0, 4 from 0.5.0, 5 from 0.6.0). Against
+  protocol 4 the Installer installs gems but no Application, and records no
+  generations that ran, so `prune` keeps only what the running and pending
+  setups name and `rollback` is refused. Against protocol 3 the
   Installer reads no Boot outcome and `status` asks you to re-run `setup`.
   Against protocol 2 it still installs, from its own table of linked
   extensions, and `status` asks you to re-run `setup`; against protocol 1 it still installs, says the canister half
   reports no Build and no load failures, and `verify` asks you to re-run
   `setup`.
-- The canister keeps no content hash of what it holds yet: `installed` reports
-  versions, not digests.
+- **Every upgrade uploads the whole module again.** icp-cli 1.9.0's `icp
+  deploy` installs without comparing module hashes, and the Installer can't
+  upgrade from stored chunks through icp-cli. Installing the Application takes
+  its code out of the module, not that upload out of each change.
 
 ## Development
 

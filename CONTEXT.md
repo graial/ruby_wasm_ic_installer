@@ -46,10 +46,30 @@ A difference between the Installer's table of Linked extensions and the list a c
 Leaving a locked gem unsent because the Target already has it: as a Linked gem, or through a Stand-in.
 
 **Stand-in**:
-A pure-Ruby replacement, shipped in `ruby_wasm_ic_minimal`, for a gem whose real version is a C extension a `minimal` module lacks.
+A pure-Ruby replacement for a gem the canister can't load. Either `ruby_wasm_ic_minimal` ships it, and the Installer Skips the gem, or the Application carries it, and the developer makes the gem an Excluded Gem.
+
+**Excluded Gem**:
+A locked gem the developer says the canister doesn't need, so the Installer neither sends nor refuses it.
+_Avoid_: ignored gem, Canister Lock (the quickstart's word for a lock without them)
 
 **Refuse**:
 Stopping an install, before anything is sent, because of a gem the canister cannot load.
+
+### What a canister loads
+
+**Application**:
+What ruby_wasm_builder's packer packs into a module under `/app`, with `app.rb` as its entry point. It is there before anything is installed.
+
+**Installed Application**:
+One folder of the icp project, outside the Application's folder, that the Installer sends whole into `/data` instead of the packer packing it, and that the Application loads at boot, as it loads its installed gems. For Rails it is the Rails root.
+_Avoid_: app files, installed app
+
+**Generation**:
+A numbered setup naming the gem versions and the Installed Application a canister loads at its next boot. Numbers only rise. A generation **ran** once an upgrade booted it.
+_Avoid_: deploy, release (a Release is the builder's)
+
+**Rollback**:
+A new Generation with the same contents as one that ran before. It changes neither the packed Application nor the Application's own data.
 
 ### The two halves
 

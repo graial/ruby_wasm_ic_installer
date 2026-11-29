@@ -3,7 +3,7 @@
 require "optparse"
 
 module RubyWasmIcInstaller
-  # The command: `ruby_wasm_ic_installer <install|status|prune|setup> ...`.
+  # The command: `ruby_wasm_ic_installer <install|status|verify|prune|rollback|setup> ...`.
   class CLI
     USAGE = <<~TEXT
       Usage:
@@ -12,18 +12,25 @@ module RubyWasmIcInstaller
         ruby_wasm_ic_installer verify  CANISTER [icp options]
         ruby_wasm_ic_installer verify-init [--lock Gemfile.lock] [--yes]
         ruby_wasm_ic_installer prune   CANISTER [--dry-run] [icp options]
+        ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade] [icp options]
         ruby_wasm_ic_installer setup   APP_DIR  [--yes | --check]
 
-      install  sends the lock's pure-Ruby gems the canister lacks, then the setup
-               file that loads them; it takes effect at the next upgrade, or at
-               once with --upgrade (icp deploy --mode upgrade, then verify)
+      install  sends the lock's pure-Ruby gems the canister lacks, and the config's
+               application: folder, then the setup file that loads them; it takes
+               effect at the next upgrade, or at once with --upgrade (icp deploy
+               --mode upgrade, then verify). The lock is --lock, else the
+               application: folder's Gemfile.lock, else ./Gemfile.lock
       status   what the canister has installed, running and pending; the target
                Build and Release; gems the target refuses; the boot's load failures
       verify   requires the names in the config's verify: list on the canister,
                and reports the boot's load failures; exits 1 if any failed
       verify-init  writes the front-door require names of the lock's gems into
                the config's verify: list, for you to edit
-      prune    removes every version neither the running nor the pending setup names
+      prune    removes every version neither the running nor the pending setup names,
+               nor the last keep: (3) generations that ran
+      rollback writes a new generation with the contents of one that ran before (by
+               default the one before the running one); it takes effect at the next
+               upgrade, or at once with --upgrade
       setup    wires the Installer's methods into an Application (ic-interface.rb,
                app.rb, vendor/ruby_wasm_ic_installer/)
 
@@ -58,7 +65,7 @@ module RubyWasmIcInstaller
 
     # The exit status.
     def run(argv)
-      opts = { lock: "Gemfile.lock", icp: "icp", icp_args: [], dry_run: false, yes: false, check: false,
+      opts = { lock: nil, icp: "icp", icp_args: [], dry_run: false, yes: false, check: false,
                upgrade: false, flags: {}, config: nil, project_root: nil,
                cache: File.join(Dir.home, ".cache", "ruby_wasm_ic_installer"), budget: Plan::DEFAULT_BUDGET }
       args = parser(opts).parse(argv)
@@ -66,17 +73,20 @@ module RubyWasmIcInstaller
 
       command = args.shift
       target = args.shift
+      generation = rollback_generation(args.shift) if command == "rollback" && args.any?
       raise Error, "#{USAGE}\nunexpected: #{args.join(' ')}" unless args.empty?
       raise Error, USAGE if command.nil? || (target.nil? && command != "verify-init")
 
       case command
       when "setup" then setup(target, opts)
-      when "install" then report(installer(target, opts).install(Lockfile.read(opts[:lock]), dry_run: opts[:dry_run],
+      when "install" then report(installer(target, opts).install(Lockfile.read(lock(opts)), dry_run: opts[:dry_run],
                                                                              upgrade: opts[:upgrade]))
       when "status" then report(installer(target, opts).status)
       when "verify" then report(installer(target, opts).verify)
       when "verify-init" then verify_init(opts)
       when "prune" then report(installer(target, opts).prune(dry_run: opts[:dry_run]))
+      when "rollback" then report(installer(target, opts).rollback(generation, dry_run: opts[:dry_run],
+                                                                                upgrade: opts[:upgrade]))
       else raise Error, "#{USAGE}\nunknown command: #{command}"
       end
     rescue Installer::VerifyFailed => e
@@ -123,16 +133,27 @@ module RubyWasmIcInstaller
                     config: config(opts), flags: opts[:flags])
     end
 
+    def rollback_generation(arg)
+      raise Error, "rollback takes a generation number, not #{arg.inspect}" unless arg.match?(/\A\d+\z/)
+
+      arg.to_i
+    end
+
     def config_path(opts) = opts[:config] || Config.default_path(opts[:project_root])
 
     def config(opts) = Config.read(config_path(opts))
+
+    # --lock, else the Installed Application's Gemfile.lock, else ./Gemfile.lock.
+    def lock(opts)
+      opts[:lock] || ((app = config(opts).application) ? File.join(app, "Gemfile.lock") : "Gemfile.lock")
+    end
 
     # Writes the lock's gems' front-door names into the config's verify: list.
     # It keeps the other keys but not comments, and does not overwrite a list
     # that is already there without --yes.
     def verify_init(opts)
       path = config_path(opts)
-      found, unresolved = installer(nil, opts).entry_points(Lockfile.read(opts[:lock]))
+      found, unresolved = installer(nil, opts).entry_points(Lockfile.read(lock(opts)))
       data = File.file?(path) ? (YAML.safe_load_file(path) || {}) : {}
       Config.new(data, path: path) # a malformed file stops here
       if Array(data["verify"]).any? && !opts[:yes]

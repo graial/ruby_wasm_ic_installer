@@ -75,17 +75,43 @@ RSpec.describe RubyWasmIcInstaller::Installer do
   end
 
   it "replaces a version, keeps the old one until prune, and prunes only what no boot needs" do
-    @installer.install(lockfile(%w[rack 3.1.8]))
+    one = installer(config: config("keep: 1\n"))
+    one.install(lockfile(%w[rack 3.1.8]))
     @canister.upgrade!
     @factory.build("rack", "3.1.9", "lib/rack.rb" => "module Rack; VERSION = '3.1.9'; end\n")
-    @installer.install(lockfile(%w[rack 3.1.9]))
-    expect(@installer.status.first(3)).to eq(["running generation: 1", "pending generation: 2 (takes effect at the next upgrade)",
-                                              "installed: rack-3.1.8, rack-3.1.9"])
-    expect(@installer.prune).to eq(["nothing to prune: every installed version is named by the running or pending setup"])
+    one.install(lockfile(%w[rack 3.1.9]))
+    expect(one.status.first(3)).to eq(["running generation: 1", "pending generation: 2 (takes effect at the next upgrade)",
+                                       "installed: rack-3.1.8, rack-3.1.9"])
+    expect(one.prune).to eq(["nothing to prune: every installed version is named by the running or pending setup, " \
+                             "or by the last 1 generation that ran"])
     @canister.upgrade!
-    expect(@installer.prune(dry_run: true)).to eq(["would remove rack-3.1.8"])
-    expect(@installer.prune).to eq(["remove rack-3.1.8: removed rack-3.1.8"])
+    expect(one.prune(dry_run: true)).to eq(["would remove rack-3.1.8"])
+    expect(one.prune).to eq(["remove rack-3.1.8: removed rack-3.1.8"])
     expect(installed[:gems]).to eq(["rack-3.1.9"])
+  end
+
+  it "shows the generations that ran, newest first, with their Boot outcome" do
+    expect(@installer.status).to include("generations that ran: none")
+    @installer.install(lockfile(%w[rack 3.1.8]))
+    @canister.upgrade!
+    expect(@installer.status).to include("generations that ran: 1 (boot not reported)")
+    RubyWasmIcInstaller::Canister.boot_finished
+    @factory.build("rack", "3.1.9", "lib/rack.rb" => "")
+    @installer.install(lockfile(%w[rack 3.1.9]))
+    @canister.upgrade!
+    RubyWasmIcInstaller::Canister.boot_finished(RuntimeError.new("no database"))
+    expect(@installer.status).to include("generations that ran: 2 (failed RuntimeError: no database), 1 (booted)")
+  end
+
+  it "keeps what the last 3 generations that ran name, by default, and says which generation keeps each" do
+    %w[3.1.8 3.1.9 3.1.10 3.1.11].each do |v|
+      @factory.build("rack", v, "lib/rack.rb" => "") unless v == "3.1.8"
+      @installer.install(lockfile(["rack", v]))
+      @canister.upgrade!
+    end
+    expect(@installer.prune).to eq(["keep rack-3.1.10 (named by generation 3)", "keep rack-3.1.9 (named by generation 2)",
+                                    "remove rack-3.1.8: removed rack-3.1.8"])
+    expect(installed[:gems]).to eq(%w[rack-3.1.10 rack-3.1.11 rack-3.1.9])
   end
 
   it "goes back by resending the previous lock while the old version is still there" do
@@ -125,6 +151,223 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       .to raise_error(RubyWasmIcInstaller::GemFiles::Refused, /stringio-3.1.2 has a C extension/)
   end
 
+  it "neither sends nor refuses an Excluded Gem, and says why" do
+    @factory.build("nokogiri", "1.16.7", { "lib/nokogiri.rb" => "", "ext/nokogiri/extconf.rb" => "" },
+                   extensions: ["ext/nokogiri/extconf.rb"])
+    config = config("exclude:\n  nokogiri: HTML parsing isn't used on the canister\n")
+    report = installer(config: config).install(lockfile(%w[rack 3.1.8], %w[nokogiri 1.16.7]))
+    expect(report).to include("exclude nokogiri-1.16.7: HTML parsing isn't used on the canister")
+    expect(report.grep(/^send /).map { _1.split.at(1) }).to eq(%w[rack-3.1.8])
+    expect(@factory.fetched).not_to include("nokogiri-1.16.7")
+  end
+
+  it "excludes a gem the Target would refuse, before refusing" do
+    config = config("build: full\nexclude:\n  prism: built into Ruby\n")
+    report = installer(config: config).install(lockfile(%w[rack 3.1.8], %w[prism 1.2.0]))
+    expect(report).to include("exclude prism-1.2.0: built into Ruby")
+  end
+
+  it "warns when exclude: names a gem the lock doesn't hold, and refuses under strict" do
+    config = config("exclude:\n  nokogiri: not used\n")
+    expect(installer(config: config).install(lockfile(%w[rack 3.1.8]), dry_run: true))
+      .to include("warning: exclude: names nokogiri, which the lock doesn't hold")
+    expect { installer(config: config, flags: { strict: true }).install(lockfile(%w[rack 3.1.8])) }
+      .to raise_error(described_class::Refused, /exclude: names nokogiri, which the lock doesn't hold/)
+  end
+
+  it "leaves Excluded Gems out of verify-init's entry points" do
+    config = config("exclude:\n  roda: not used\n")
+    expect(installer(config: config).entry_points(lockfile(%w[rack 3.1.8], %w[roda 3.109.0])))
+      .to eq([%w[rack], []])
+  end
+
+  describe "the Installed Application" do
+    def write(rel, body)
+      path = File.join(@project, rel)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, body)
+    end
+
+    around do |ex|
+      Dir.mktmpdir do |project|
+        @project = project
+        system("git", "init", "-q", project, exception: true)
+        write("rails/config.ru", "run App\n")
+        write("rails/config/application.rb", "class App; end\n")
+        ex.run
+      end
+    end
+
+    let(:with_app) { installer(config: config_in(@project, "application: rails\n")) }
+
+    def config_in(dir, text)
+      path = File.join(dir, RubyWasmIcInstaller::Config::FILE)
+      File.write(path, text)
+      RubyWasmIcInstaller::Config.read(path)
+    end
+
+    def digest = RubyWasmIcInstaller::AppFiles.new(File.join(@project, "rails")).prepare.digest
+
+    it "is sent with the gems, committed, and named by the same setup generation" do
+      d = digest
+      report = with_app.install(lockfile(%w[rack 3.1.8]))
+      expect(report).to include("send application #{d} (2 files, 23 bytes)", match(/\Asend rack-3.1.8 /),
+                                "setup generation 1 takes effect at the next upgrade")
+      expect(installed_all).to include(applications: [d], application: d, load_paths: ["rack-3.1.8/lib"])
+      @canister.upgrade!
+      expect(RubyWasmIcInstaller::Canister.application_dir).to eq(File.join(@canister.dir, "application", d))
+      expect(File.read(File.join(RubyWasmIcInstaller::Canister.application_dir, "config.ru"))).to eq("run App\n")
+    end
+
+    it "sends nothing when the tree is unchanged, and a new version when it changes" do
+      with_app.install(lockfile(%w[rack 3.1.8]))
+      old = digest
+      expect(with_app.install(lockfile(%w[rack 3.1.8]))).to include("application unchanged: #{old}")
+      write("rails/config.ru", "run Other\n")
+      report = with_app.install(lockfile(%w[rack 3.1.8]))
+      expect(report).to include("send application #{digest} (2 files, 25 bytes)", "setup generation 2 takes effect at the next upgrade")
+      expect(installed_all[:applications]).to contain_exactly(old, digest)
+    end
+
+    it "lists the files it would send on a dry run, and sends nothing" do
+      report = with_app.install(lockfile(%w[rack 3.1.8]), dry_run: true)
+      expect(report).to include("send application #{digest} (2 files, 23 bytes)", "  would send config.ru",
+                                "  would send config/application.rb")
+      expect(installed_all[:applications]).to eq([])
+    end
+
+    it "shows the running and pending versions in status" do
+      first = digest
+      with_app.install(lockfile(%w[rack 3.1.8]))
+      expect(with_app.status).to include("application: pending #{first} (takes effect at the next upgrade)")
+      @canister.upgrade!
+      expect(with_app.status).to include("application: running #{first}")
+      write("rails/config.ru", "run Other\n")
+      with_app.install(lockfile(%w[rack 3.1.8]))
+      expect(with_app.status).to include("application: running #{first}; pending #{digest} (takes effect at the next upgrade)")
+      expect(@installer.status.grep(/\Aapplication:/)).to eq(["application: running #{first}; pending #{digest} (takes effect at the next upgrade)"])
+    end
+
+    it "prunes versions no setup or kept generation names" do
+      one = installer(config: config_in(@project, "application: rails\nkeep: 1\n"))
+      first = digest
+      one.install(lockfile(%w[rack 3.1.8]))
+      @canister.upgrade!
+      write("rails/config.ru", "run Other\n")
+      one.install(lockfile(%w[rack 3.1.8]))
+      @canister.upgrade!
+      expect(one.prune).to eq(["remove application/#{first}: removed application/#{first}"])
+    end
+
+    it "keeps what the last generations that ran name" do
+      first = digest
+      with_app.install(lockfile(%w[rack 3.1.8]))
+      @canister.upgrade!
+      write("rails/config.ru", "run Other\n")
+      with_app.install(lockfile(%w[rack 3.1.8]))
+      @canister.upgrade!
+      expect(with_app.prune.first).to eq("keep application/#{first} (named by generation 1)")
+    end
+
+    it "fails install --upgrade and verify when the boot doesn't report its outcome" do
+      allow(@canister).to receive(:deploy).and_wrap_original { |m| m.call }
+      expect { with_app.install(lockfile(%w[rack 3.1.8]), upgrade: true) }
+        .to raise_error(described_class::VerifyFailed) { |e|
+          expect(e.lines).to include("boot: not reported, and an Installed Application needs it: call " \
+                                     "RubyWasmIcInstaller::Canister.boot_finished at the end of the boot")
+        }
+      expect { with_app.verify }.to raise_error(described_class::VerifyFailed)
+      RubyWasmIcInstaller::Canister.boot_finished
+      expect(with_app.verify.last).to include("the boot reported it booted")
+    end
+
+    it "is refused by a canister half before protocol 5, before anything is sent" do
+      @canister.protocol_four!
+      expect { with_app.install(lockfile(%w[rack 3.1.8])) }
+        .to raise_error(described_class::Refused, /protocol 4, which cannot install an Application: re-run `ruby_wasm_ic_installer setup`/)
+      expect(@canister.calls.map(&:first)).to eq(["installed"])
+    end
+  end
+
+  describe "rollback" do
+    before do
+      @factory.build("rack", "3.1.9", "lib/rack.rb" => "")
+      @factory.build("rack", "3.1.10", "lib/rack.rb" => "")
+    end
+
+    def ran(version, outcome = nil)
+      @installer.install(lockfile(["rack", version]))
+      @canister.upgrade!
+      RubyWasmIcInstaller::Canister.boot_finished(outcome)
+    end
+
+    it "writes a new generation with the contents of the one before the running one, by default" do
+      ran("3.1.8")
+      ran("3.1.9")
+      report = @installer.rollback
+      expect(report).to include("rollback: generation 3 has generation 1's contents (rack-3.1.8/lib)",
+                                "setup generation 3 takes effect at the next upgrade")
+      expect(installed).to include(pending: 3, load_paths: ["rack-3.1.8/lib"])
+      expect(@installer.status).to include("pending generation: 3 (a rollback to 1; takes effect at the next upgrade)")
+      @canister.upgrade!
+      expect(installed).to include(running: 3)
+    end
+
+    it "takes a generation, and with upgrade deploys and checks the boot" do
+      ran("3.1.8")
+      ran("3.1.9")
+      ran("3.1.10")
+      allow(@canister).to receive(:deploy).and_wrap_original do |m|
+        m.call
+        RubyWasmIcInstaller::Canister.boot_finished
+      end
+      report = @installer.rollback(1, upgrade: true)
+      expect(report).to include("rollback: generation 4 has generation 1's contents (rack-3.1.8/lib)",
+                                "call icp deploy --mode upgrade")
+      expect(installed).to include(running: 4)
+    end
+
+    it "plans without writing on a dry run" do
+      ran("3.1.8")
+      ran("3.1.9")
+      expect(@installer.rollback(dry_run: true)).to include("would call install_commit: write setup generation 3 (1 load paths)")
+      expect(installed[:pending]).to eq(2)
+    end
+
+    it "refuses a generation that didn't run, the running one, one whose boot failed, or one with pruned contents" do
+      expect { @installer.rollback }.to raise_error(RubyWasmIcInstaller::Error, /no generation before the running one has run/)
+      ran("3.1.8")
+      expect { @installer.rollback(1) }.to raise_error(described_class::Refused, /generation 1 is the running one/)
+      expect { @installer.rollback(7) }.to raise_error(described_class::Refused, /generation 7 hasn't run on this canister/)
+      ran("3.1.9", RuntimeError.new("no database"))
+      ran("3.1.10")
+      expect { @installer.rollback(2) }
+        .to raise_error(described_class::Refused, /generation 2's boot failed \(RuntimeError: no database\)/)
+      installer(config: config("keep: 1\n")).prune
+      expect { @installer.rollback(1) }.to raise_error(described_class::Refused, /rack-3.1.8, which generation 1 names, is no longer installed/)
+    end
+
+    it "refuses a generation that ran on another Target" do
+      IC.const_set(:BUILD, "full")
+      IC.const_set(:RELEASE, "0.14.0")
+      ran("3.1.8")
+      IC.send(:remove_const, :RELEASE)
+      IC.const_set(:RELEASE, "0.15.0")
+      @canister.build = "full"
+      @canister.release = "0.15.0"
+      ran("3.1.9")
+      expect { @installer.rollback }
+        .to raise_error(described_class::Refused, /generation 1 ran on full 0.14.0; this canister runs full 0.15.0: install instead/)
+    ensure
+      %i[BUILD RELEASE].each { IC.send(:remove_const, _1) if IC.const_defined?(_1) }
+    end
+
+    it "is refused by a canister half before protocol 5" do
+      @canister.protocol_four!
+      expect { @installer.rollback }.to raise_error(RubyWasmIcInstaller::Error, /protocol 4, which records no generations that ran/)
+    end
+  end
+
   it "batches a large install over several calls under the budget" do
     @factory.build("big", "1.0.0", (1..30).to_h { ["lib/big/f#{_1}.rb", "x" * 5_000] })
     small = described_class.new(runner: @canister,
@@ -135,6 +378,26 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     expect(puts_.size).to be >= 4
     expect(puts_.map { _1[1] }).to all(be <= 40_000)
     expect(Dir.children(File.join(@canister.dir, "gems/big-1.0.0/lib/big")).size).to eq(30)
+  end
+
+  def installed_all
+    RubyWasmIcInstaller::Candid.record(
+      RubyWasmIcInstaller::Candid.decode(@canister.call("installed", RubyWasmIcInstaller::Candid.empty_args)).first,
+      :applications, :application, :load_paths
+    )
+  end
+
+  def config(text)
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, RubyWasmIcInstaller::Config::FILE)
+      File.write(path, text)
+      RubyWasmIcInstaller::Config.read(path)
+    end
+  end
+
+  def installer(**opts)
+    described_class.new(runner: @canister, gem_files: RubyWasmIcInstaller::GemFiles.new(cache: Dir.mktmpdir, fetcher: @factory.fetcher),
+                        **opts)
   end
 
   def installed

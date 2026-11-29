@@ -53,6 +53,32 @@ RSpec.describe RubyWasmIcInstaller::CLI do
     end
   end
 
+  it "reads the Installed Application's Gemfile.lock when the config names one and --lock is not given" do
+    rails = File.join(@dir, "rails")
+    FileUtils.mkdir_p(rails)
+    system("git", "init", "-q", @dir, exception: true)
+    FileUtils.cp(@lock, File.join(rails, "Gemfile.lock"))
+    File.write(File.join(rails, "config.ru"), "run App\n")
+    File.write(File.join(@dir, ".ruby_wasm_ic_installer.yml"), "application: rails\n")
+    expect(cli("install", "my_app", "--project-root", @dir, "--dry-run")).to eq(0)
+    expect(@out.string).to include("send rack-3.1.8", "  would send Gemfile.lock", "  would send config.ru")
+  end
+
+  it "rolls back to a generation that ran" do
+    expect(cli("install", "my_app", "--lock", @lock)).to eq(0)
+    @canister.upgrade!
+    @factory.build("rack", "3.1.9", "lib/rack.rb" => "")
+    File.write(@lock, File.read(@lock).sub("rack (3.1.8)", "rack (3.1.9)"))
+    expect(cli("install", "my_app", "--lock", @lock)).to eq(0)
+    @canister.upgrade!
+    expect(cli("rollback", "my_app", "1", "--dry-run")).to eq(0)
+    expect(@out.string).to include("rollback: generation 3 has generation 1's contents (rack-3.1.8/lib)")
+    expect(cli("rollback", "my_app")).to eq(0)
+    expect(@out.string).to include("setup generation 3 takes effect at the next upgrade")
+    expect(cli("rollback", "my_app", "seven")).to eq(2)
+    expect(@err.string).to include("rollback takes a generation number")
+  end
+
   describe "the target and the config" do
     def write_config(text) = File.write(File.join(@dir, ".ruby_wasm_ic_installer.yml"), text)
 

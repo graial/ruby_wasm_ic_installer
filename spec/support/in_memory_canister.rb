@@ -21,11 +21,13 @@ class InMemoryCanister
   # `protocol_one!` answers as the 0.1.x canister half did: no new fields, no
   # install_verify. `protocol_two!` answers as 0.2.x's did: no `linked`.
   # `protocol_three!` answers as 0.3.x and 0.4.x's did: no `boot`.
+  # `protocol_four!` answers as 0.5.x's did: no `history`.
   attr_accessor :build, :release, :linked
 
   def protocol_one! = @protocol = 1
   def protocol_two! = @protocol = 2
   def protocol_three! = @protocol = 3
+  def protocol_four! = @protocol = 4
 
   def initialize(dir)
     @dir = dir
@@ -82,7 +84,7 @@ class InMemoryCanister
       install_put(files)
     when "install_commit"
       r = C.record(values.first, :gems, :setup)
-      r[:setup] &&= C.record(r[:setup], :generation, :load_paths)
+      r[:setup] &&= C.record(r[:setup], :generation, :load_paths, :application)
       install_commit(r)
     when "install_remove" then install_remove(values.first)
     when "install_verify"
@@ -116,12 +118,25 @@ class InMemoryCanister
       fields << ["linked", C.sleb(4)]
       values["linked"] = value[:linked].nil? ? "\x00".b : "\x01".b + C.texts_value(value[:linked])
     end
-    unless @protocol
+    unless @protocol && @protocol < 4
       fields << ["boot", C.sleb(3)]
       values["boot"] = opt_text.(value[:boot])
     end
+    unless @protocol
+      fields += [["history", C.sleb(6)], ["applications", C.sleb(2)], ["application", C.sleb(3)],
+                 ["running_application", C.sleb(3)]]
+      values.merge!("applications" => C.texts_value(value[:applications]), "application" => opt_text.(value[:application]),
+                    "running_application" => opt_text.(value[:running_application]))
+      values["history"] = C.leb(value[:history].size) + value[:history].map do |h|
+        C.record_value("generation" => C.nat64_value(h[:generation]), "build" => opt_text.(h[:build]),
+                       "release" => opt_text.(h[:release]), "boot" => opt_text.(h[:boot]),
+                       "load_paths" => C.texts_value(h[:load_paths]), "application" => opt_text.(h[:application]))
+      end.join.b
+    end
+    ran = C.record_type([["generation", C.sleb(C::NAT64)], ["build", C.sleb(3)], ["release", C.sleb(3)],
+                         ["boot", C.sleb(3)], ["load_paths", C.sleb(2)], ["application", C.sleb(3)]])
     table = C.types(C.record_type(fields), "\x6e".b + C.sleb(C::NAT64), "\x6d".b + C.sleb(C::TEXT),
-                    "\x6e".b + C.sleb(C::TEXT), "\x6e".b + C.sleb(2))
+                    "\x6e".b + C.sleb(C::TEXT), "\x6e".b + C.sleb(2), ran, "\x6d".b + C.sleb(5))
     body = C.record_value(values)
     C::MAGIC + table + C.leb(1) + C.sleb(0) + body
   end

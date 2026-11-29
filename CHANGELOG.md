@@ -6,6 +6,31 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.6.0: 29 November 2026
+
+Known Releases: 0.13.0 to 0.15.0. Protocol 5: `installed` adds `history`,
+`applications`, `application` and `running_application`, and `InstallSetup`
+adds `application`. Re-run `setup` and upgrade once.
+
+- **The Installed Application.** `application: <folder>` in the config names
+  one folder of the icp project, beside the Application, that `install`
+  sends whole into `/data/application/<digest>/`, as it sends gems. A boot 
+  that doesn't report its Boot outcome fails `verify` and `install --upgrade`. 
+  Against a protocol 4 canister half, `install` refuses before sending anything.
+- **Excluded Gems.** `exclude:` maps gem names to reasons, inline or in a
+  file beside the config (each key's `why:`). An Excluded Gem is neither sent
+  nor refused, and is reported as `exclude <name-version>: <reason>`. A name
+  the lock doesn't hold is a warning, which `--strict` refuses.
+- **Generations that ran.** The canister half records the last 20 generations
+  an upgrade booted, with the Build and Release each booted under and its Boot
+  outcome. `status` shows them.
+- **`prune` keeps the last `keep:` (3) generations that ran,** not only the
+  running and pending ones, and says which generation keeps what.
+- **`rollback CANISTER [GENERATION]`** writes a new generation with the
+  contents of one that ran, by default the one before the running one, and
+  with `--upgrade` deploys it.
+- Against a protocol 4 canister half, `status` asks you to re-run `setup`.
+
 ## 0.5.0: 26 November 2026
 
 Known Releases: 0.13.0 to 0.15.0. Protocol 4: `installed` adds `boot`.

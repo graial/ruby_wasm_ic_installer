@@ -18,7 +18,9 @@ module RubyWasmIcInstaller
     # one; `boot`, a protocol-3 one).
     BOOT_CALL = "RubyWasmIcInstaller::Canister.boot_finished"
 
-    OPTIONAL = { protocol: 1, build: nil, release: nil, load_failures: [], linked: nil, boot: nil }.freeze
+    OPTIONAL = { protocol: 1, build: nil, release: nil, load_failures: [], linked: nil, boot: nil, history: [],
+                 applications: [], application: nil, running_application: nil }.freeze
+    RAN = %i[generation build release boot load_paths application].freeze
 
     # The target would load a gem that refuses it, the lock holds a compiled
     # gem, or --strict met a warning: nothing was sent.
@@ -34,9 +36,10 @@ module RubyWasmIcInstaller
       end
     end
 
-    def initialize(runner:, gem_files:, budget: Plan::DEFAULT_BUDGET, config: Config.empty, flags: {})
+    def initialize(runner:, gem_files:, budget: Plan::DEFAULT_BUDGET, config: Config.empty, flags: {}, app_files: nil)
       @runner = runner
       @gem_files = gem_files
+      @app_files = app_files || (config.application && AppFiles.new(config.application))
       @budget = budget
       @config = config
       @flags = flags
@@ -52,7 +55,7 @@ module RubyWasmIcInstaller
         *(i[:partial].empty? ? [] : ["half-sent (.partial): #{i[:partial].join(', ')}"]),
         *canister_lines(i), target.describe, known_line, *target.warnings.map { "warning: #{_1}" },
         *transition_lines(i, target), *linked(target, i).last,
-        *refusal_lines(target, i), *boot_lines(i, hint: true)
+        *refusal_lines(target, i), *application_lines(i), *boot_lines(i, hint: true), *history_lines(i)
       ]
     end
 
@@ -63,20 +66,27 @@ module RubyWasmIcInstaller
       target = Target.resolve(flags: @flags, config: @config, info: i)
       names, drift = linked(target, i)
       report = [*canister_lines(i), target.describe, *transition_lines(i, target), *drift]
-      locked = lockfile.gems
+      locked, unlocked = exclude(lockfile.gems, report)
       refuse!(target, locked.map { [_1.name, _1.version] }, report)
+      application_protocol!(i, report)
 
       skip = skips(target, locked, names)
       skipped, wanted = locked.partition { skip.key?(_1.name) }
       skipped.each { report << "skip #{_1.name_version}: #{skip[_1.name]}" }
       warnings, notes = linked_versions(target, skipped, Rules.linked_gems(names))
-      warnings = target.warnings + warnings
+      warnings = target.warnings + warnings + unlocked
       report.concat(warnings.map { "warning: #{_1}" }, notes.map { "note: #{_1}" })
       strict!(target, warnings, report)
       prepared = wanted.map { @gem_files.prepare(_1) }
+      app = @app_files&.prepare
 
-      plan = Plan.new(prepared, i, budget: @budget)
-      plan.sent.each { report << "send #{_1.name_version} (#{_1.files.size} files, #{_1.bytes} bytes)" }
+      plan = Plan.new(prepared, i, budget: @budget, application: app)
+      report << "application unchanged: #{app.digest}" if app && !plan.sent.include?(app)
+      plan.sent.each do |unit|
+        label = unit.equal?(app) ? "application #{app.digest}" : unit.name_version
+        report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
+        report.concat(unit.files.keys.map { "  would send #{_1}" }) if dry_run && unit.equal?(app)
+      end
       send_plan(plan, report, dry_run)
       report << "upgrade the canister to load it (icp deploy --mode upgrade)" if plan.generation && !dry_run && !upgrade
       upgrade!(report) if upgrade && !dry_run
@@ -100,13 +110,59 @@ module RubyWasmIcInstaller
                "#{i[:boot] == 'booted' ? '; the boot reported it booted' : ', no load failures'}"
     end
 
+    # A Rollback: a new generation with the contents of one that ran before
+    # (by default the newest one that isn't running), taking effect at the
+    # next upgrade. Refused for one that didn't run here, the running one,
+    # one whose boot failed, one that ran on another Target, and one whose
+    # contents were pruned.
+    def rollback(generation = nil, dry_run: false, upgrade: false)
+      i = installed
+      if i[:protocol] < 5
+        raise Error, "the canister half is protocol #{i[:protocol]}, which records no generations that ran: re-run " \
+                     "`ruby_wasm_ic_installer setup`, pack, and upgrade first"
+      end
+
+      entry = rollback_entry!(i, generation)
+      n = [i[:pending], i[:running]].compact.max.to_i + 1
+      contents = [*entry[:load_paths], *(entry[:application] ? ["application #{entry[:application]}"] : [])]
+      report = ["rollback: generation #{n} has generation #{entry[:generation]}'s contents (#{contents.join(', ')})"]
+      note = "write setup generation #{n} (#{entry[:load_paths].size} load paths" \
+             "#{entry[:application] ? ", application #{entry[:application]}" : ''})"
+      if dry_run
+        report << "would call install_commit: #{note}"
+      else
+        args = Candid.install_commit(gems: [], setup: { generation: n, load_paths: entry[:load_paths],
+                                                        application: entry[:application] })
+        report << "call install_commit: #{note}" << "  #{Candid.decode(@runner.call('install_commit', args)).first}"
+      end
+      report << "setup generation #{n} takes effect at the next upgrade"
+      report << "upgrade the canister to load it (icp deploy --mode upgrade)" unless dry_run || upgrade
+      upgrade!(report) if upgrade && !dry_run
+      report
+    end
+
+    # Keeps what the running and pending setups name, and what the last
+    # `keep:` generations that ran name.
     def prune(dry_run: false)
       i = installed
-      keep = (names_of(i[:load_paths]) + names_of(i[:running_paths])).uniq
-      gone = i[:gems] - keep
-      return ["nothing to prune: every installed version is named by the running or pending setup"] if gone.empty?
+      named = (names_of(i[:load_paths]) + names_of(i[:running_paths]) +
+               apps_of([i[:application], i[:running_application]])).uniq
+      kept = {}
+      i[:history].first(@config.keep).each do |h|
+        (names_of(h[:load_paths]) + apps_of([h[:application]])).each do |nv|
+          kept[nv] ||= h[:generation] unless named.include?(nv)
+        end
+      end
+      units = i[:gems] + apps_of(i[:applications])
+      lines = (units & kept.keys).sort_by { -kept[_1] }.map { "keep #{_1} (named by generation #{kept[_1]})" }
+      gone = units - named - kept.keys
+      if gone.empty?
+        n = @config.keep
+        return lines + ["nothing to prune: every installed version is named by the running or pending setup, " \
+                        "or by the last #{n} generation#{n == 1 ? '' : 's'} that ran"]
+      end
 
-      gone.map do |nv|
+      lines + gone.map do |nv|
         next "would remove #{nv}" if dry_run
 
         reply = Candid.decode(@runner.call("install_remove", Candid.text_arg(nv))).first
@@ -119,7 +175,7 @@ module RubyWasmIcInstaller
     def entry_points(lockfile)
       i = installed
       target = Target.resolve(flags: @flags, config: @config, info: i)
-      locked = lockfile.gems
+      locked = lockfile.gems.reject { @config.exclude.key?(_1.name) }
       skip = skips(target, locked, linked(target, i).first)
       found = []
       unresolved = []
@@ -139,6 +195,7 @@ module RubyWasmIcInstaller
         h = Candid.idl_hash(name)
         rec[name] = v.key?(h) ? v[h] : default
       end
+      rec[:history] = rec[:history].map { Candid.record(_1, *RAN) }
       rec
     end
 
@@ -175,6 +232,16 @@ module RubyWasmIcInstaller
 
     def verify_calls(names)
       Candid.decode(@runner.call("install_verify", Candid.texts_arg(names), query: true)).first
+    end
+
+    # The Excluded Gems: reported with their reasons and dropped from the
+    # lock, before anything is refused. Returns [the rest, warnings for the
+    # names the lock doesn't hold].
+    def exclude(gems, report)
+      excluded, rest = gems.partition { @config.exclude.key?(_1.name) }
+      excluded.each { report << "exclude #{_1.name_version}: #{@config.exclude[_1.name]}" }
+      unlocked = (@config.exclude.keys - gems.map(&:name)).map { "exclude: names #{_1}, which the lock doesn't hold" }
+      [rest, unlocked]
     end
 
     # What the target does not need sent: the gems its linked extensions
@@ -258,6 +325,8 @@ module RubyWasmIcInstaller
        *(i[:protocol] < 3 ? ["canister half: protocol #{i[:protocol]}, which reports no linked extensions: re-run " \
                              "`ruby_wasm_ic_installer setup` to update it"] : []),
        *(i[:protocol] == 3 ? ["canister half: protocol 3, which reports no Boot outcome: re-run " \
+                              "`ruby_wasm_ic_installer setup` to update it"] : []),
+       *(i[:protocol] == 4 ? ["canister half: protocol 4, which records no generations that ran: re-run " \
                               "`ruby_wasm_ic_installer setup` to update it"] : [])]
     end
 
@@ -285,7 +354,11 @@ module RubyWasmIcInstaller
     def boot_lines(i, hint: false)
       case i[:boot]
       when nil
-        unreported = hint && i[:protocol] >= 4 ? ["boot: not reported (call #{BOOT_CALL} at the end of the boot to report it)"] : []
+        unreported =
+          if @app_files then ["boot: not reported, and an Installed Application needs it: call #{BOOT_CALL} at the end of the boot"]
+          elsif hint && i[:protocol] >= 4 then ["boot: not reported (call #{BOOT_CALL} at the end of the boot to report it)"]
+          else []
+          end
         unreported + i[:load_failures].map { "load failure: #{_1}" }
       when "booted" then ["boot: booted", *i[:load_failures].map { "rescued during boot: #{_1}" }]
       else ["boot: #{i[:boot]}", *i[:load_failures].map { "before the failure: #{_1}" }]
@@ -296,18 +369,91 @@ module RubyWasmIcInstaller
     # one, nothing when it reported it booted, and else each load failure.
     def boot_failures(i)
       case i[:boot]
-      when nil then i[:load_failures].size
+      when nil then i[:load_failures].size + (@app_files ? 1 : 0)
       when "booted" then 0
       else 1
       end
     end
 
+    # The generations that ran, newest first, from a canister half that
+    # records them.
+    def history_lines(i)
+      return [] if i[:protocol] < 5
+      return ["generations that ran: none"] if i[:history].empty?
+
+      ran = i[:history].map do |h|
+        on = [h[:build], (h[:release] if Rules.release?(h[:release]))].compact.join(" ")
+        "#{h[:generation]} (#{on.empty? ? '' : "#{on}, "}#{h[:boot] || 'boot not reported'})"
+      end
+      ["generations that ran: #{ran.join(', ')}"]
+    end
+
     def names_of(paths) = paths.map { _1.split("/").first }.uniq
+    def apps_of(digests) = digests.compact.map { "application/#{_1}" }
+
+    def rollback_entry!(i, generation)
+      history = i[:history]
+      if generation.nil?
+        entry = history.find { _1[:generation] != i[:running] }
+        raise Error, "nothing to roll back to: no generation before the running one has run on this canister" unless entry
+      else
+        raise Refused, "generation #{generation} is the running one: nothing to roll back" if generation == i[:running]
+
+        entry = history.find { _1[:generation] == generation }
+        raise Refused, "generation #{generation} hasn't run on this canister (or is older than the history keeps)" unless entry
+      end
+      g = entry[:generation]
+      raise Refused, "generation #{g}'s boot failed (#{entry[:boot].delete_prefix('failed ')}): roll back to one that booted" if entry[:boot]&.start_with?("failed")
+
+      ran_on = [entry[:build], entry[:release]]
+      runs = [i[:build], i[:release]]
+      if ran_on.all? && runs.all? && ran_on != runs
+        raise Refused, "generation #{g} ran on #{ran_on.join(' ')}; this canister runs #{runs.join(' ')}: install instead"
+      end
+
+      missing = names_of(entry[:load_paths]) - i[:gems]
+      missing << "application #{entry[:application]}" if entry[:application] && !i[:applications].include?(entry[:application])
+      raise Refused, "#{missing.join(', ')}, which generation #{g} names, is no longer installed: install instead" if missing.any?
+
+      entry
+    end
+
+    # The generation that ran with the pending setup's contents, when the
+    # pending one is new: what a Rollback wrote, or a lock sent again.
+    def rollback_of(i)
+      return nil if i[:pending].nil? || i[:pending] == i[:running]
+
+      i[:history].find do |h|
+        h[:generation] != i[:pending] && h[:load_paths] == i[:load_paths] && h[:application] == i[:application]
+      end&.dig(:generation)
+    end
+
+    # An Installed Application needs a canister half that can hold one.
+    def application_protocol!(i, report)
+      return unless @app_files && i[:protocol] < 5
+
+      raise Refused, (report + ["refused: nothing was sent: the canister half is protocol #{i[:protocol]}, which " \
+                                "cannot install an Application: re-run `ruby_wasm_ic_installer setup`, pack, and " \
+                                "upgrade, then install again"]).join("\n")
+    end
+
+    # Which Installed Application runs, and which the pending setup names.
+    def application_lines(i)
+      return [] unless @app_files || i[:applications].any?
+
+      run = i[:running_application]
+      pend = i[:pending] && i[:pending] != i[:running] ? i[:application] : nil
+      return ["application: none"] unless run || pend
+
+      parts = [("running #{run}" if run), ("pending #{pend} (takes effect at the next upgrade)" if pend)].compact
+      ["application: #{parts.join('; ')}"]
+    end
 
     def pending_note(i)
       return "" if i[:pending].nil? || i[:pending] == i[:running]
 
-      " (takes effect at the next upgrade)"
+      from = rollback_of(i)
+      from ? " (a rollback to #{from}; takes effect at the next upgrade)" : " (takes effect at the next upgrade)"
     end
   end
 end

@@ -101,18 +101,23 @@ module RubyWasmIcInstaller
     def empty_args = MAGIC + leb(0) + leb(0)
 
     # (record { gems : vec text; setup : opt record { generation : nat64;
-    # load_paths : vec text } }): one install_commit.
+    # load_paths : vec text; application : opt text } }): one install_commit.
+    # `gems` names the units to commit: gem versions and
+    # "application/<digest>".
     def install_commit(gems:, setup: nil)
       table = types(
         record_type([["gems", sleb(1)], ["setup", sleb(2)]]),                         # 0: InstallCommit
         "\x6d".b + sleb(TEXT),                                                        # 1: vec text
         "\x6e".b + sleb(3),                                                           # 2: opt InstallSetup
-        record_type([["generation", sleb(NAT64)], ["load_paths", sleb(1)]])           # 3: InstallSetup
+        record_type([["generation", sleb(NAT64)], ["load_paths", sleb(1)],            # 3: InstallSetup
+                     ["application", sleb(4)]]),
+        "\x6e".b + sleb(TEXT)                                                         # 4: opt text
       )
       setup_value =
         if setup
           "\x01".b + record_value("generation" => nat64_value(setup.fetch(:generation)),
-                                  "load_paths" => texts_value(setup.fetch(:load_paths)))
+                                  "load_paths" => texts_value(setup.fetch(:load_paths)),
+                                  "application" => setup[:application] ? "\x01".b + text_value(setup[:application]) : "\x00".b)
         else
           "\x00".b
         end

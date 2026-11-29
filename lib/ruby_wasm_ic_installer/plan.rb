@@ -19,10 +19,11 @@ module RubyWasmIcInstaller
 
     # `prepared`: GemFiles::Prepared in the lock's order (stand-ins already
     # left out). `installed`: the canister's installed() record.
-    def initialize(prepared, installed, budget: DEFAULT_BUDGET)
+    # `application`: the AppFiles::Prepared to send and name, or nil.
+    def initialize(prepared, installed, budget: DEFAULT_BUDGET, application: nil)
       @budget = budget
-      have = installed[:gems]
-      @sent = prepared.reject { have.include?(_1.name_version) }
+      have = installed[:gems] + installed.fetch(:applications, []).map { "application/#{_1}" }
+      @sent = [application, *prepared].compact.reject { have.include?(_1.name_version) }
       @steps = []
       # A version half-sent by an earlier run is cleared first: its files are
       # resent whole, so nothing stale is committed with them.
@@ -30,7 +31,7 @@ module RubyWasmIcInstaller
         @steps << Step.new(method: "install_remove", args: Candid.text_arg(nv), note: "clear #{nv} from .partial")
       end
       batch!
-      setup!(prepared, installed)
+      setup!(prepared, installed, application&.digest)
     end
 
     def empty? = @steps.empty?
@@ -71,14 +72,16 @@ module RubyWasmIcInstaller
       flush.call
     end
 
-    def setup!(prepared, installed)
+    def setup!(prepared, installed, application)
       paths = prepared.flat_map { |g| g.require_paths.map { "#{g.name_version}/#{_1}" } }
-      return if installed[:pending] && installed[:load_paths] == paths
+      return if installed[:pending] && installed[:load_paths] == paths && installed[:application] == application
 
       @generation = [installed[:pending], installed[:running]].compact.max.to_i + 1
       @steps << Step.new(method: "install_commit",
-                         args: Candid.install_commit(gems: [], setup: { generation: @generation, load_paths: paths }),
-                         note: "write setup generation #{@generation} (#{paths.size} load paths)")
+                         args: Candid.install_commit(gems: [], setup: { generation: @generation, load_paths: paths,
+                                                                         application: application }),
+                         note: "write setup generation #{@generation} (#{paths.size} load paths" \
+                               "#{application ? ", application #{application}" : ''})")
     end
   end
 end
