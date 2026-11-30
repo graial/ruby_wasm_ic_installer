@@ -5,12 +5,13 @@ require "open3"
 
 module RubyWasmIcInstaller
   # The Installed Application as it is sent: one folder of the icp project,
-  # outside the Application's, holding what git would track in it (ADR 0002),
-  # named by a digest of its paths and contents.
+  # outside the Application's, holding what git would track and export in it
+  # (ADR 0002, amended for 0.7.0: a file whose .gitattributes give it
+  # `export-ignore` stays unsent), named by a digest of its paths and contents.
   class AppFiles
     # Travels as the unit "application/<digest>", where a gem's is its
     # name-version, so Plan sends it as it sends a gem.
-    Prepared = Struct.new(:digest, :files, keyword_init: true) do
+    Prepared = Struct.new(:digest, :files, :unexported, keyword_init: true) do
       def name_version = "application/#{digest}"
       def bytes = files.sum { _2.bytesize }
     end
@@ -27,10 +28,12 @@ module RubyWasmIcInstaller
 
     def prepare
       check_folder!
-      files = listed.to_h { |rel| [rel, read(rel)] }
-      raise Refused, "nothing in #{@folder} that git would track" if files.empty?
+      sent, unexported = listed.partition { |rel| !export_ignored.include?(rel) }
+      secrets!(sent)
+      files = sent.to_h { |rel| [rel, read(rel)] }
+      raise Refused, "nothing in #{@folder} that git would track and export" if files.empty?
 
-      Prepared.new(digest: digest(files), files: files)
+      Prepared.new(digest: digest(files), files: files, unexported: unexported)
     end
 
     private
@@ -65,15 +68,35 @@ module RubyWasmIcInstaller
     # Tracked files, and untracked ones .gitignore doesn't exclude, that are
     # still there; sorted.
     def listed
+      return @listed if @listed
+
       out, status = Open3.capture2e("git", "-C", @folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ".")
       raise Refused, "git ls-files failed in #{@folder}:\n#{out}" unless status.success?
 
-      rels = out.split("\0").uniq.sort.select { File.exist?(File.join(@folder, _1)) || File.symlink?(File.join(@folder, _1)) }
+      @listed = out.split("\0").uniq.sort.select { File.exist?(File.join(@folder, _1)) || File.symlink?(File.join(@folder, _1)) }
+    end
+
+    # Rails' keys are never sent with the Installed Application, even when
+    # git tracks them; a Provided Secret sends the master key on purpose.
+    def secrets!(rels)
       secrets = rels.select { |r| SECRETS.any? { _1.match?(r) } }
-      unless secrets.empty?
-        raise Refused, "#{secrets.join(', ')} in #{@folder}: Rails' keys are never sent, even when git tracks them"
+      return if secrets.empty?
+
+      raise Refused, "#{secrets.join(', ')} in #{@folder}: Rails' keys are never sent with the Installed Application, " \
+                     "even when git tracks them. Mark them export-ignore in .gitattributes (better: untrack them), and " \
+                     "send the master key as a Provided Secret: `ruby_wasm_ic_installer secrets set CANISTER " \
+                     "RAILS_MASTER_KEY < config/master.key`"
+    end
+
+    # The listed files whose git attributes say `export-ignore`.
+    def export_ignored
+      @export_ignored ||= begin
+        out, err, status = Open3.capture3("git", "-C", @folder, "check-attr", "-z", "--stdin", "export-ignore",
+                                          stdin_data: listed.map { "#{_1}\0" }.join)
+        raise Refused, "git check-attr failed in #{@folder}:\n#{err}" unless status.success?
+
+        out.split("\0").each_slice(3).select { |_, _, value| value == "set" }.map(&:first)
       end
-      rels
     end
 
     def read(rel)

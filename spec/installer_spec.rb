@@ -136,6 +136,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
   end
 
   it "reports a refusal from the canister, and the canister keeps nothing of the refused call" do
+    stub_const("RubyWasmIcInstaller::BOOT_MANIFEST", { status_visibility: "public" }) # so installed answers
     IC.controller = false
     expect { @installer.install(lock) }.to raise_error(RubyWasmIcInstaller::Runner::CallError) { |e|
       expect(e.refusal).to eq("only a controller may install code")

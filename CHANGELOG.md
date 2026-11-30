@@ -6,6 +6,49 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.7.0: 30 November 2026
+
+Known Releases: 0.13.0 to 0.15.0. Protocol 6: `installed` adds `manifest`,
+`env`, `secrets`, `shadowed`, `manifest_problems` and `data`, and each
+generation that ran adds `manifest` and `secrets`; new methods
+`install_secret_put` and `install_secret_remove`; `installed` answers only
+controllers unless `status_visibility: public`. Re-run `setup`, pack, and
+upgrade once.
+
+- **The Boot Manifest.** `env:`, `secrets:`, `stand_ins:`, `server:` and
+  `data:` in the config say what the canister sets up at every boot, before
+  its server starts. `pack` (and `setup`) compile them into the Application
+  as `boot_manifest.rb`. At boot the canister half sets `ENV`, draws and 
+  keeps Drawn Secrets, sets the Provided Secrets sent, answers `require 
+  "bundler/setup"` with nothing, and puts the Stand-ins first on the load 
+  path.
+- **Secrets.** `secrets set CANISTER NAME` sends a Provided Secret from stdin
+  or `--from-env`; `secrets remove` removes a kept one. Secrets live in
+  `/data/secrets/`. `status` shows names, kinds and states, never values.
+- **`export-ignore`.** A file the Installed Application's `.gitattributes`
+  marks `export-ignore` is not sent. Rails' keys are
+  refused only when they would be sent, and the refusal says to send the
+  master key with `secrets set`.
+- **`status_visibility:`** `installed` answers controllers only by default
+  (it was public); `public` opens it again.
+- **`pack APP_DIR`** fetches the config's Build and Release's Base Module and
+  packer from the builder's Release, checks them against the Release's
+  `.sha256` files (else `base_sha256:`/`packer_sha256:`), caches them, and
+  packs into `packed_module:` with a `rand_salt` beside it. `--did` writes
+  the Committed interface; `--fetch` fetches and checks only.
+- **`deploy CANISTER`** writes a fresh salt, then installs before `icp
+  deploy` so one upgrade boots the new module and the new Generation
+  together, then verifies; with no canister or an older canister half, it
+  deploys first.
+- **Rake tasks:** `require "ruby_wasm_ic_installer/tasks"` and
+  `RubyWasmIcInstaller::Tasks.new(canister:, app:)` define `ic:setup`,
+  `ic:pack`, `ic:did`, `ic:deploy`, `ic:gems`, `ic:secrets:set`,
+  `ic:network:start`/`stop` and `ic:logs`.
+- `rollback` warns when the generation it restores ran under another Boot
+  Manifest, which a Rollback keeps.
+- README: the `juggalo_icp` hand-off replaces the hand-written one;
+  `ruby_wasm_ic_rack` examples are gone.
+
 ## 0.6.0: 29 November 2026
 
 Known Releases: 0.13.0 to 0.15.0. Protocol 5: `installed` adds `history`,

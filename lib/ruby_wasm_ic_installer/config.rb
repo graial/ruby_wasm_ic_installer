@@ -17,15 +17,47 @@ module RubyWasmIcInstaller
   #   exclude: excluded_gems.yml   # or a file beside this one: each top-level key a
   #                                # gem, its `why:` the reason, other keys ignored
   #
+  # The Boot Manifest: what the canister sets up at every boot, before its
+  # server starts. `pack` compiles it into the Application (boot_manifest.rb).
+  #   env:                 # plain values, public to anyone who can read the module
+  #     STORAGE_DIR: /data/storage
+  #   secrets:             # names and kinds, never values
+  #     SECRET_KEY_BASE: { drawn: hex64 }   # a Drawn Secret
+  #     RAILS_MASTER_KEY: provided          # a Provided Secret: `secrets set`
+  #   stand_ins: lib/stand_ins              # relative to application:
+  #   server:              # the Server settings, passed to the server unread
+  #     rackup: config.ru
+  #   data:                # Data paths: the app's own, under /data
+  #     visits: visits
+  # Beside it, compiled with it:
+  #   status_visibility: controllers   # or public: who may call `installed`
+  # For `pack`:
+  #   base_sha256: '<hex>' # the Base Module's, when the Release publishes no .sha256 (quote it)
+  #   packer_sha256: <hex> # the packer tarball's, likewise
+  #   log_memory_limit: 256kib # passed to the packer, if set (it defaults to 64 KiB)
+  # For `pack` and `deploy`:
+  #   packed_module: deploy/backend.wasm   # where pack writes the module, in a folder
+  #                        # of its own (the packer writes canister.yaml there), and
+  #                        # where the salt file goes: <that folder>/rand_salt
+  #
   # Every key is optional. The file is the desired state; the canister is the
   # observed state; the Installer reconciles them and keeps no state of its own.
   class Config
     FILE = ".ruby_wasm_ic_installer.yml"
     BUILDS = %w[minimal full].freeze
-    KEYS = %w[build release verify strict application keep exclude].freeze
+    KEYS = %w[build release verify strict application keep exclude env secrets stand_ins server data
+              status_visibility base_sha256 packer_sha256 log_memory_limit packed_module].freeze
+    SALT_FILE = "rand_salt"
+    # The Installer's own paths under /data, which no Data path may be or lie in.
+    RESERVED = %w[gems application setup.rb history secrets].freeze
+    DRAWN_FORMATS = %w[hex64].freeze
+    VISIBILITIES = %w[controllers public].freeze
+    NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
     KEEP = 3
 
-    attr_reader :build, :release, :verify, :strict, :application, :keep, :exclude, :path
+    attr_reader :build, :release, :verify, :strict, :application, :keep, :exclude, :path,
+                :env, :secrets, :stand_ins, :server, :data, :status_visibility, :base_sha256, :packer_sha256,
+                :log_memory_limit, :packed_module
 
     def self.default_path(project_root) = File.join(project_root || ".", FILE)
 
@@ -55,7 +87,22 @@ module RubyWasmIcInstaller
       @application = check_application(data["application"])
       @keep = check_keep(data["keep"])
       @exclude = check_exclude(data["exclude"])
+      @env = check_env(data["env"])
+      @secrets = check_secrets(data["secrets"])
+      @stand_ins = check_stand_ins(data["stand_ins"])
+      @server = check_server(data["server"])
+      @data = check_data(data["data"])
+      @status_visibility = check_visibility(data["status_visibility"])
+      @base_sha256 = check_sha(data["base_sha256"], "base_sha256")
+      @packer_sha256 = check_sha(data["packer_sha256"], "packer_sha256")
+      @log_memory_limit = check_log_memory_limit(data["log_memory_limit"])
+      @packed_module = check_packed_module(data["packed_module"])
+      both = @env.keys & @secrets.keys
+      raise Error, "#{path}: #{both.join(', ')} is both in env: and in secrets:" unless both.empty?
     end
+
+    # The names the Boot Manifest declares as Provided Secrets.
+    def provided = @secrets.select { _2 == "provided" }.keys
 
     def self.check_build(value, where)
       return nil if value.nil?
@@ -124,6 +171,141 @@ module RubyWasmIcInstaller
 
         [name.to_s, reason]
       end
+    end
+
+    # Plain values: a map of name to a string (numbers and booleans are
+    # written as strings, as ENV holds them).
+    def check_env(value)
+      return {} if value.nil?
+      raise Error, "#{@path}: env must be a map of name to value" unless value.is_a?(Hash)
+
+      value.to_h do |k, v|
+        name!(k, "env")
+        unless v.is_a?(String) || v.is_a?(Numeric) || v == true || v == false
+          raise Error, "#{@path}: env: #{k} must be a plain value, not #{v.inspect}"
+        end
+
+        [k.to_s, v.to_s]
+      end
+    end
+
+    # Name to kind: "provided", or { drawn: <format> }, compiled as the format.
+    def check_secrets(value)
+      return {} if value.nil?
+      raise Error, "#{@path}: secrets must be a map of name to kind" unless value.is_a?(Hash)
+
+      value.to_h do |k, v|
+        name!(k, "secrets")
+        kind =
+          if v == "provided" then "provided"
+          elsif v.is_a?(Hash) && v.keys.map(&:to_s) == ["drawn"] && DRAWN_FORMATS.include?(v.values.first.to_s)
+            v.values.first.to_s
+          else
+            raise Error, "#{@path}: secrets: #{k} must be provided or { drawn: #{DRAWN_FORMATS.join(' | ')} }, " \
+                         "not #{v.inspect}"
+          end
+        [k.to_s, kind]
+      end
+    end
+
+    def check_stand_ins(value)
+      return nil if value.nil?
+      return relative!(value, "stand_ins") if value.is_a?(String)
+
+      raise Error, "#{@path}: stand_ins must be a folder relative to application:, not #{value.inspect}"
+    end
+
+    # The Server settings: a map whose keys are strings and whose values are
+    # plain (string, number, boolean or nil). Not otherwise checked.
+    def check_server(value)
+      return {} if value.nil?
+      raise Error, "#{@path}: server must be a map of settings" unless value.is_a?(Hash)
+
+      value.to_h do |k, v|
+        unless v.nil? || v.is_a?(String) || v.is_a?(Numeric) || v == true || v == false
+          raise Error, "#{@path}: server: #{k} must be a plain value (the server it is for reads it), not #{v.inspect}"
+        end
+
+        [k.to_s, v]
+      end
+    end
+
+    # Data paths: name to a path relative to /data, outside the Installer's own.
+    def check_data(value)
+      return {} if value.nil?
+      raise Error, "#{@path}: data must be a map of name to a path under /data" unless value.is_a?(Hash)
+
+      value.to_h do |k, v|
+        raise Error, "#{@path}: data: #{k} must be a path under /data, not #{v.inspect}" unless v.is_a?(String)
+
+        rel = relative!(v, "data: #{k}")
+        top = rel.split("/").first
+        if RESERVED.include?(top)
+          raise Error, "#{@path}: data: #{k} is #{rel}, inside the Installer's own #{top} " \
+                       "(#{RESERVED.join(', ')} are the Installer's): choose another path"
+        end
+        [k.to_s, rel]
+      end
+    end
+
+    def check_visibility(value)
+      return "controllers" if value.nil?
+      return value.to_s if VISIBILITIES.include?(value.to_s)
+
+      raise Error, "#{@path}: status_visibility must be #{VISIBILITIES.join(' or ')}, not #{value.inspect}"
+    end
+
+    def check_sha(value, key)
+      return nil if value.nil?
+      return value.downcase if value.is_a?(String) && value.match?(/\A\h{64}\z/)
+
+      quote = value.is_a?(Numeric) ? " (YAML read it as a number: put it in quotes)" : ""
+      raise Error, "#{@path}: #{key} must be 64 hex digits, not #{value.inspect}#{quote}"
+    end
+
+    def check_log_memory_limit(value)
+      return nil if value.nil?
+      return value.to_s if (value.is_a?(Integer) && value.positive?) || value.to_s.match?(/\A\d+(?:[kmg]i?b)?\z/i)
+
+      raise Error, "#{@path}: log_memory_limit must be a size in icp-cli's syntax (65536, 256kib, 2mib), not #{value.inspect}"
+    end
+
+    def check_packed_module(value)
+      return nil if value.nil?
+      if value.is_a?(String) && value.end_with?(".wasm")
+        return File.expand_path(value, File.dirname(@path.to_s))
+      end
+
+      raise Error, "#{@path}: packed_module must be a .wasm path, relative to #{File.dirname(@path.to_s)}, not #{value.inspect}"
+    end
+
+    public
+
+    # The salt file: beside the packed module's canister.yaml, where the
+    # packer's --rand-salt-file must name it. `out` overrides packed_module.
+    def salt_file(out = @packed_module)
+      raise Error, "#{@path || Config::FILE}: no packed_module: say where pack writes the module" unless out
+
+      File.join(File.dirname(File.expand_path(out)), SALT_FILE)
+    end
+
+    private
+
+    def name!(key, where)
+      return if key.to_s.match?(NAME)
+
+      raise Error, "#{@path}: #{where}: #{key.inspect} is not a name ENV can hold (letters, digits, _)"
+    end
+
+    # A relative path with no ., .. or empty segment, without a trailing /.
+    def relative!(value, where)
+      rel = value.delete_suffix("/")
+      parts = rel.split("/", -1)
+      if rel.empty? || rel.start_with?("/") || parts.any? { ["", ".", ".."].include?(_1) }
+        raise Error, "#{@path}: #{where} must be a relative path with no . or .., not #{value.inspect}"
+      end
+
+      rel
     end
 
     def check_strict(value)

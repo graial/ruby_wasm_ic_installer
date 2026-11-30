@@ -19,8 +19,10 @@ module RubyWasmIcInstaller
     BOOT_CALL = "RubyWasmIcInstaller::Canister.boot_finished"
 
     OPTIONAL = { protocol: 1, build: nil, release: nil, load_failures: [], linked: nil, boot: nil, history: [],
-                 applications: [], application: nil, running_application: nil }.freeze
+                 applications: [], application: nil, running_application: nil, manifest: nil, env: [],
+                 secrets: [], shadowed: [], manifest_problems: [], data: [] }.freeze
     RAN = %i[generation build release boot load_paths application].freeze
+    RAN_OPTIONAL = { manifest: nil, secrets: [] }.freeze
 
     # The target would load a gem that refuses it, the lock holds a compiled
     # gem, or --strict met a warning: nothing was sent.
@@ -43,6 +45,7 @@ module RubyWasmIcInstaller
       @budget = budget
       @config = config
       @flags = flags
+      @manifest = BootManifest.new(config)
     end
 
     def status
@@ -55,7 +58,8 @@ module RubyWasmIcInstaller
         *(i[:partial].empty? ? [] : ["half-sent (.partial): #{i[:partial].join(', ')}"]),
         *canister_lines(i), target.describe, known_line, *target.warnings.map { "warning: #{_1}" },
         *transition_lines(i, target), *linked(target, i).last,
-        *refusal_lines(target, i), *application_lines(i), *boot_lines(i, hint: true), *history_lines(i)
+        *refusal_lines(target, i), *application_lines(i), *manifest_lines(i), *manifest_warnings(i),
+        *boot_lines(i, hint: true), *history_lines(i)
       ]
     end
 
@@ -69,6 +73,7 @@ module RubyWasmIcInstaller
       locked, unlocked = exclude(lockfile.gems, report)
       refuse!(target, locked.map { [_1.name, _1.version] }, report)
       application_protocol!(i, report)
+      report.concat(manifest_warnings(i).reject { _1.include?("not yet sent") || _1.include?("shadowed") })
 
       skip = skips(target, locked, names)
       skipped, wanted = locked.partition { skip.key?(_1.name) }
@@ -85,7 +90,10 @@ module RubyWasmIcInstaller
       plan.sent.each do |unit|
         label = unit.equal?(app) ? "application #{app.digest}" : unit.name_version
         report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
-        report.concat(unit.files.keys.map { "  would send #{_1}" }) if dry_run && unit.equal?(app)
+        if dry_run && unit.equal?(app)
+          report.concat(unit.files.keys.map { "  would send #{_1}" })
+          report.concat(unit.unexported.map { "  skip #{_1} (export-ignore)" })
+        end
       end
       send_plan(plan, report, dry_run)
       report << "upgrade the canister to load it (icp deploy --mode upgrade)" if plan.generation && !dry_run && !upgrade
@@ -103,6 +111,7 @@ module RubyWasmIcInstaller
       results = @config.verify.empty? ? [] : verify_calls(@config.verify)
       lines.concat(results)
       lines.concat(boot_lines(i))
+      lines.concat(manifest_warnings(i))
       failed = results.grep(/\AFAIL /).size + boot_failures(i)
       raise VerifyFailed, lines + ["#{failed} failed"] unless failed.zero?
 
@@ -126,6 +135,10 @@ module RubyWasmIcInstaller
       n = [i[:pending], i[:running]].compact.max.to_i + 1
       contents = [*entry[:load_paths], *(entry[:application] ? ["application #{entry[:application]}"] : [])]
       report = ["rollback: generation #{n} has generation #{entry[:generation]}'s contents (#{contents.join(', ')})"]
+      if entry[:manifest] && i[:manifest] && entry[:manifest] != i[:manifest]
+        report << "warning: generation #{entry[:generation]} ran under Boot Manifest #{entry[:manifest]}; the running " \
+                  "module carries #{i[:manifest]}, which a Rollback keeps"
+      end
       note = "write setup generation #{n} (#{entry[:load_paths].size} load paths" \
              "#{entry[:application] ? ", application #{entry[:application]}" : ''})"
       if dry_run
@@ -139,6 +152,32 @@ module RubyWasmIcInstaller
       report << "upgrade the canister to load it (icp deploy --mode upgrade)" unless dry_run || upgrade
       upgrade!(report) if upgrade && !dry_run
       report
+    end
+
+    # The protocol the canister half speaks.
+    def protocol = installed[:protocol]
+
+    # Sends a Provided Secret's value, read on the host (stdin or a host
+    # environment variable), for the next boot. Only a name the config
+    # declares `provided`; the value never appears in a report.
+    def secret_set(name, value)
+      unless @config.provided.include?(name)
+        raise Refused, "#{name} is not a Provided Secret in #{Config::FILE}: declare it under secrets: (#{name}: provided)"
+      end
+      raise Refused, "#{name}: the value is empty" if value.to_s.empty?
+
+      i = installed
+      raise Error, "the canister half is protocol #{i[:protocol]}, which keeps no secrets: re-run `ruby_wasm_ic_installer setup`, pack, and upgrade" if i[:protocol] < 6
+
+      reply = Candid.decode(@runner.call("install_secret_put", Candid.install_files([{ path: name, body: value.b }]))).first
+      ["secret #{name}: #{reply}"]
+    end
+
+    # Removes a kept Drawn or Provided Secret; a Drawn one is drawn again at
+    # the next boot that declares it.
+    def secret_remove(name)
+      reply = Candid.decode(@runner.call("install_secret_remove", Candid.text_arg(name))).first
+      ["secret #{name}: #{reply}"]
     end
 
     # Keeps what the running and pending setups name, and what the last
@@ -195,7 +234,11 @@ module RubyWasmIcInstaller
         h = Candid.idl_hash(name)
         rec[name] = v.key?(h) ? v[h] : default
       end
-      rec[:history] = rec[:history].map { Candid.record(_1, *RAN) }
+      rec[:history] = rec[:history].map do |h|
+        ran = Candid.record(h, *RAN)
+        RAN_OPTIONAL.each { |name, default| ran[name] = h.fetch(Candid.idl_hash(name), default) }
+        ran
+      end
       rec
     end
 
@@ -224,6 +267,7 @@ module RubyWasmIcInstaller
       results = @config.verify.empty? ? [] : verify_calls(@config.verify)
       report.concat(results)
       report.concat(boot_lines(i))
+      report.concat(manifest_warnings(i))
       failed = results.grep(/\AFAIL /).size + boot_failures(i)
       raise VerifyFailed, report + ["upgraded, but #{failed} failed"] unless failed.zero?
 
@@ -327,6 +371,8 @@ module RubyWasmIcInstaller
        *(i[:protocol] == 3 ? ["canister half: protocol 3, which reports no Boot outcome: re-run " \
                               "`ruby_wasm_ic_installer setup` to update it"] : []),
        *(i[:protocol] == 4 ? ["canister half: protocol 4, which records no generations that ran: re-run " \
+                              "`ruby_wasm_ic_installer setup` to update it"] : []),
+       *(i[:protocol] == 5 ? ["canister half: protocol 5, which carries no Boot Manifest: re-run " \
                               "`ruby_wasm_ic_installer setup` to update it"] : [])]
     end
 
@@ -359,20 +405,62 @@ module RubyWasmIcInstaller
           elsif hint && i[:protocol] >= 4 then ["boot: not reported (call #{BOOT_CALL} at the end of the boot to report it)"]
           else []
           end
-        unreported + i[:load_failures].map { "load failure: #{_1}" }
-      when "booted" then ["boot: booted", *i[:load_failures].map { "rescued during boot: #{_1}" }]
-      else ["boot: #{i[:boot]}", *i[:load_failures].map { "before the failure: #{_1}" }]
+        unreported + i[:load_failures].map { "load failure: #{_1}" } + problem_lines(i)
+      when "booted" then ["boot: booted", *i[:load_failures].map { "rescued during boot: #{_1}" }, *problem_lines(i)]
+      else ["boot: #{i[:boot]}", *i[:load_failures].map { "before the failure: #{_1}" }, *problem_lines(i)]
       end
     end
+
+    def problem_lines(i) = i[:manifest_problems].map { "manifest problem: #{_1}" }
 
     # What fails a verify or an upgrade: the boot's own error when it reported
     # one, nothing when it reported it booted, and else each load failure.
     def boot_failures(i)
-      case i[:boot]
-      when nil then i[:load_failures].size + (@app_files ? 1 : 0)
-      when "booted" then 0
-      else 1
+      i[:manifest_problems].size +
+        case i[:boot]
+        when nil then i[:load_failures].size + (@app_files ? 1 : 0)
+        when "booted" then 0
+        else 1
+        end
+    end
+
+    # What the Boot Manifest set up on the canister: its digest, the plain
+    # values, the secrets (names, kinds and states, never values) and the
+    # Data paths with their sizes.
+    def manifest_lines(i)
+      return [] if i[:protocol] < 6
+
+      lines = ["boot manifest: #{i[:manifest] || 'none in the running module'}"]
+      lines << "env: #{i[:env].join(', ')}" if i[:env].any?
+      if i[:secrets].any?
+        lines << "secrets: #{i[:secrets].map { |s| s.split(' ', 3).then { |n, k, st| "#{n} (#{k}, #{st})" } }.join(', ')}"
       end
+      lines << "data: #{i[:data].map { |d| d.split(' ', 3).then { |n, rel, size| "#{n} #{rel} (#{size =~ /\A\d+\z/ ? "#{size} bytes" : size})" } }.join(', ')}" if i[:data].any?
+      lines
+    end
+
+    # What the host should hear about the Boot Manifest: a running module that
+    # carries another one than the config compiles to, names a canister
+    # environment variable shadows, and Provided Secrets not sent yet.
+    def manifest_warnings(i)
+      if i[:protocol] < 6
+        return declares_manifest? ? ["warning: the canister half is protocol #{i[:protocol]}, which carries no Boot Manifest: re-run `ruby_wasm_ic_installer setup`, pack, and upgrade"] : []
+      end
+
+      w = []
+      if (i[:manifest] || declares_manifest?) && i[:manifest] != @manifest.digest
+        w << "warning: the running module's Boot Manifest is #{i[:manifest] || 'none'}; #{Config::FILE} compiles to " \
+             "#{@manifest.digest}: pack and upgrade"
+      end
+      i[:shadowed].each { w << "warning: #{_1} is shadowed: a canister environment variable wins over the Boot Manifest" }
+      missing = i[:secrets].map(&:split).select { |n, k, st| k == "provided" && st == "missing" }.map(&:first)
+      missing.each { w << "warning: #{_1} is a Provided Secret not yet sent: `ruby_wasm_ic_installer secrets set CANISTER #{_1}`" }
+      w
+    end
+
+    def declares_manifest?
+      f = @manifest.fields
+      [f[:env], f[:secrets], f[:server], f[:data]].any?(&:any?) || f[:stand_ins] || f[:status_visibility] != "controllers"
     end
 
     # The generations that ran, newest first, from a canister half that

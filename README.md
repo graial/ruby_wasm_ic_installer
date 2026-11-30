@@ -12,14 +12,15 @@ Application packed (measured on PocketIC; ruby_wasm_builder's W28).
 
 ```bash
 ruby_wasm_ic_installer setup my_app        # once: wire the Installer into the Application
-# pack and deploy my_app as usual (pack.rb, icp deploy)
-ruby_wasm_ic_installer install my_app      # send the Gemfile.lock's gems the canister lacks
-icp deploy --mode upgrade                  # they load at the next boot
+ruby_wasm_ic_installer pack my_app         # pack it on the Build and Release the config pins
+ruby_wasm_ic_installer deploy my_app       # install the lock's gems, deploy, verify: one upgrade
 ```
 
 It can install the app's own code too, the **Installed
-Application** into `/data` beside the gems. See
-[Installing the Application](#installing-the-application).
+Application** into `/data` beside the gems (see
+[Installing the Application](#installing-the-application)), and set up the
+canister's environment, secrets and load path at every boot, the **Boot
+Manifest** (see [The Boot Manifest](#the-boot-manifest)).
 
 ## What it does
 
@@ -103,34 +104,21 @@ it takes effect at the next upgrade, or at once with `--upgrade`.
 ruby_wasm_ic_installer setup my_app [--yes | --check]
 ```
 
-`setup` makes three changes, each between marker comments
+`setup` makes four changes, three of them between marker comments
 (`# >>> ruby_wasm_ic_installer` … `# <<< ruby_wasm_ic_installer`):
 
-- in **`ic-interface.rb`**, the Installer's five Declarations and their types:
-
-  ```ruby
-  type :InstallFile,   record(path: Text, body: Blob)
-  type :InstallSetup,  record(generation: Nat64, load_paths: Vec[Text], application: Opt[Text])
-  type :InstallCommit, record(gems: Vec[Text], setup: Opt[:InstallSetup])
-  type :GenerationRan, record(generation: Nat64, build: Opt[Text], release: Opt[Text], boot: Opt[Text],
-                              load_paths: Vec[Text], application: Opt[Text])
-  type :Installed,     record(running: Opt[Nat64], pending: Opt[Nat64], gems: Vec[Text], partial: Vec[Text],
-                              load_paths: Vec[Text], running_paths: Vec[Text], protocol: Nat64,
-                              build: Opt[Text], release: Opt[Text], load_failures: Vec[Text],
-                              linked: Opt[Vec[Text]], boot: Opt[Text], history: Vec[:GenerationRan],
-                              applications: Vec[Text], application: Opt[Text], running_application: Opt[Text])
-  update :install_put,    takes: [Vec[:InstallFile]], returns: Text
-  update :install_commit, takes: [:InstallCommit],    returns: Text
-  update :install_remove, takes: [Text],              returns: Text
-  query  :install_verify, takes: [Vec[Text]],         returns: Vec[Text]
-  query  :installed,      takes: [],                  returns: :Installed
-  ```
-
+- in **`ic-interface.rb`**, the Installer's seven Declarations and their
+  types (`install_put`, `install_commit`, `install_remove`,
+  `install_secret_put`, `install_secret_remove`, `install_verify`,
+  `installed`; see `RubyWasmIcInstaller::AppSetup::INTERFACE`);
 - at the top of **`app.rb`** (after any shebang and magic comments), the
-  `require` of the canister half, which defines those five methods and loads
-  `/data/setup.rb` if there is one;
+  load of the compiled Boot Manifest and the `require` of the canister half,
+  which defines those methods and, at every boot, loads `/data/setup.rb` if
+  there is one and carries out the Boot Manifest;
 - the canister half itself, copied to **`vendor/ruby_wasm_ic_installer/`**.
-  It uses only core Ruby and ruby_wasm_builder's `IC`, and loads on `minimal`.
+  It uses only core Ruby and ruby_wasm_builder's `IC`, and loads on `minimal`;
+- **`boot_manifest.rb`**, the Boot Manifest compiled from the config.
+  Generated, so it is written without asking; `pack` rewrites it.
 
 Running it again changes nothing. If the lines between the markers, or the
 vendored file, differ from what `setup` would write (your edit, or an older
@@ -149,13 +137,15 @@ Application that should boot either way rescues `LoadError`:
 ```ruby
 APP = begin
   require "ruby_wasm_ic_minimal"   # first, on minimal: the Encoding constants and stand-ins
-  require "ruby_wasm_ic_rack"
   require "roda"
   # ... your Roda app ...
 rescue LoadError
   nil
 end
 ```
+
+A packed server such as `juggalo_icp` is vendored in the Application, not
+installed, so it is not a gem `install` sends and doesn't belong in `verify:`.
 
 ## Installing the Application
 
@@ -179,45 +169,165 @@ my_project/
 - **It sits beside the Application, not inside it,** because the packer packs
   the Application's folder whole. A folder holding `app.rb`, or inside a
   folder that does, is refused.
-- **What is sent is what git tracks** (`git ls-files --cached --others
-  --exclude-standard`): tracked files, and new ones `.gitignore` doesn't
-  exclude. `config/master.key` and `config/credentials/*.key` are always 
-  refused. `install --dry-run` lists every file it would send.
+- **What is sent is what git tracks and exports** (`git ls-files --cached
+  --others --exclude-standard`, less what `.gitattributes` marks
+  `export-ignore`): tracked files, and new ones `.gitignore` doesn't
+  exclude, but not host-only ones you mark, as `git archive` leaves them out:
+
+  ```
+  # rails/.gitattributes
+  test/** export-ignore
+  excluded_gems.yml export-ignore
+  ```
+
+  (`test/**`, not `test/`: in `.gitattributes` a folder's pattern doesn't
+  cover the files in it.) `config/master.key` and `config/credentials/*.key`
+  are refused if they would be sent, even when git tracks them: send the
+  master key as a [Provided Secret](#secrets) instead. `install --dry-run`
+  lists every file it would send, and each it leaves unsent.
 - **`.rb` files get the same magic-comment check as gems;** everything else
   is sent as bytes. A single file must fit in one call.
 
 
-**Loading it** is your `app.rb`'s job. `RubyWasmIcInstaller::Canister.application_dir`
-is the running generation's folder, or nil before the first install:
+**Loading it** is the server's job, or your `app.rb`'s.
+`RubyWasmIcInstaller::Canister.application_dir` is the running generation's
+folder, or nil before the first install. With a packed server such as
+`juggalo_icp`, its own `setup` writes the hand-off, which reads like this:
 
 ```ruby
-# app.rb, after the Installer's block
-dir = RubyWasmIcInstaller::Canister.application_dir
-boot_error = nil
-APP = begin
-  if dir
-    require "rack"
-    Rack::Builder.parse_file(File.join(dir, "config.ru"))  # Rails finds its root from config.ru
-  end
-rescue StandardError, ScriptError => e
-  boot_error = e
-  nil
-end
-RubyWasmIcInstaller::Canister.boot_finished(boot_error)
-# ... and answer "not installed yet" while APP is nil
+# >>> juggalo_icp (written by `juggalo_icp setup`; edit outside these lines)
+$LOAD_PATH.unshift(File.join(__dir__, "vendor/juggalo_icp"))
+require "juggalo_icp/server"
+SERVER = JuggaloIcp::Server.boot(
+  root: RubyWasmIcInstaller::Canister.application_dir,       # nil: "nothing installed yet"
+  settings: RubyWasmIcInstaller::Canister.server_settings,   # the Boot Manifest's server:
+) { |error| RubyWasmIcInstaller::Canister.boot_finished(error) }
+def http_request(req) = SERVER.query(req)
+def http_request_update(req) = SERVER.update(req)
+# <<< juggalo_icp
 ```
 
-With `application:` in the config, a boot that doesn't call `boot_finished`
-**fails** `verify` and `install --upgrade`: without it, nothing says whether
-the app loaded. On the canister, skip `bundler/setup`: the setup file has put
-the gems on `$LOAD_PATH` already.
+So `boot_finished` is always called, with nil or the boot's error. With
+`application:` in the config, a boot that doesn't call it **fails** `verify`
+and `install --upgrade`: without it, nothing says whether the app loaded.
+On the canister, `require "bundler/setup"` does nothing (the setup file has
+put the gems on `$LOAD_PATH` already), so a stock `config/boot.rb` loads
+unchanged.
 
 **Please avoid writing into the app files in production.** Changes will be
-overwritten during upgrades. Write to `/data` outside the Installer's paths, 
-and keep Rails' `log/` and `tmp/` out of it (log to stdout).
+overwritten during upgrades. Write to `/data` outside the Installer's paths
+(`gems/`, `application/`, `setup.rb`, `history`, `secrets/`; name yours as
+[Data paths](#the-boot-manifest)), and keep Rails' `log/` and `tmp/` out of
+it (log to stdout).
 
 `status` shows `application: running <digest>; pending <digest> (takes
 effect at the next upgrade)`, and `prune` removes versions as it does gems.
+
+## The Boot Manifest
+
+What the canister sets up at every boot, before its server starts, is
+declared in `.ruby_wasm_ic_installer.yml` and names no server, so the server
+can be swapped and the rest kept:
+
+```yaml
+env:                                # plain values, as written
+  STORAGE_DIR: /data/storage
+secrets:                            # names and kinds, never values
+  SECRET_KEY_BASE: { drawn: hex64 } # a Drawn Secret: 64 random bytes, as hex
+  RAILS_MASTER_KEY: provided        # a Provided Secret: you send it
+stand_ins: lib/stand_ins            # relative to application:
+server:                             # the Server settings: passed to the server, unread
+  rackup: config.ru
+  warm_up: /
+data:                               # Data paths: your own files under /data
+  visits: visits
+status_visibility: controllers      # or public: who may call `installed`
+```
+
+**At every boot,** before `app.rb`'s own lines, the canister half:
+
+1. loads the setup file (the gems' load paths, `application_dir`);
+2. sets `ENV`: the plain values, then each Drawn Secret, then each 
+   Provided Secret that has been sent. IcInstaller will not overwrite
+   a previously set environment variable. `status`, `verify` 
+   and `install --upgrade` will display them as **shadowed**;
+3. answers `require "bundler/setup"` with nothing, and puts the Installed
+   Application's `stand_ins:` folder first on `$LOAD_PATH`.
+
+`RubyWasmIcInstaller::Canister.server_settings` gives the `server:` map, and
+`RubyWasmIcInstaller::Canister.data_path(:visits)`. A Data path that is, or lies in, one of the Installer's own is refused.
+
+**Nothing here raises.** What the canister half can't set up (a Drawn
+Secret format it doesn't know, a missing `stand_ins:` folder) is a
+**Manifest problem**: the boot goes on, `status` lists it, and `verify` and
+`install --upgrade` fail while there is one.
+
+**Changing a plain value without a new module:** set a canister environment
+variable of the same name (`icp canister settings update`), then upgrade 
+the same module. But `icp deploy` resets a canister's environment variables
+to what the project's config lists, so a variable set by hand lasts only
+until the next `icp deploy` unless it is also in the config.
+
+## Secrets
+
+A **Drawn Secret** (`{ drawn: hex64 }`) the canister draws for itself at the
+first boot that declares it, and keeps across upgrades and Rollbacks until a
+reinstall or `secrets remove` (then it is drawn afresh: that is how to rotate
+one). A **Provided Secret** (`provided`) you send:
+
+```bash
+ruby_wasm_ic_installer secrets set my_app RAILS_MASTER_KEY < rails/config/master.key
+ruby_wasm_ic_installer secrets set my_app STRIPE_KEY --from-env STRIPE_KEY   # e.g. in CI
+ruby_wasm_ic_installer secrets remove my_app STRIPE_KEY
+```
+
+It is read from stdin or a host environment variable, never from a file of
+the Installer's, and only a name the config declares `provided` is accepted.
+It takes effect at the next boot. Secrets belong to no Generation: a Rollback
+never brings back a revoked key, or changes `secret_key_base`.
+
+`status` shows each secret's name, kind and state (drawn, sent, missing,
+shadowed, or kept but no longer declared), never a value. **What this keeps
+a secret from:** git, `status`, logs and `icp canister status`. Not from the
+subnet's node providers, who can read canister state: a Provided Secret is as
+private as the canister's heap, no more. A canister environment variable is
+no better, and `icp canister status` prints its value.
+
+## Packing and deploying
+
+```yaml
+build: full
+release: 0.15.0                     # the only pin of the Build and Release
+packed_module: deploy/backend.wasm  # in a folder of its own: the packer writes canister.yaml there
+```
+
+`ruby_wasm_ic_installer pack APP_DIR` compiles the Boot Manifest, fetches
+that Release's Base Module and packer into the cache, and runs the packer 
+with `--rand-salt-file`. The salt file is `rand_salt` beside the packed 
+module, created when missing; keep it out of git. `--did` writes the 
+Committed interface (`ic-interface.did`); `--fetch` fetches and checks only.
+
+`ruby_wasm_ic_installer deploy CANISTER` writes a fresh salt, then runs 
+`install` and then `icp deploy`, then `verify`.
+
+In a Rakefile:
+
+```ruby
+require "ruby_wasm_ic_installer/tasks"
+RubyWasmIcInstaller::Tasks.new(canister: "backend", app: "backend")
+```
+
+defines:
+- `ic:setup`
+- `ic:pack`
+- `ic:did`
+- `ic:deploy[env]`
+- `ic:gems[env]`
+- `ic:secrets:set[name,env]`
+- `ic:network:start`
+- `ic:network:stop`
+- `ic:logs[env]`
+each call the command of the same name
 
 ## Excluded Gems
 
@@ -245,19 +355,16 @@ What a gem needs depends on the module the canister runs: its **Build**
 ```yaml
 build: full          # minimal | full
 release: 0.15.0
-verify: [roda, ruby_wasm_ic_rack]    # require names `verify` checks on the canister
+verify: [rack, roda]                 # require names `verify` checks on the canister
 strict: true         # refuse, not warn (see below); or --strict
 application: rails   # the Installed Application (see above)
 exclude: excluded_gems.yml           # Excluded Gems (see above)
 keep: 3              # prune keeps what the last 3 generations that ran name
 ```
 
-Every key is optional. The target is resolved, highest first, from `--build`
-and `--release`, this file, what the canister reports (`IC::BUILD` and
-`IC::RELEASE`, set by ruby_wasm_builder from 0.14.0), and last the assumption
-`minimal`, which prints a line saying so. A canister reporting Release `0.0.0`
-runs a CI dry run's module, which is no Release: it sets no Release and shows
-no transition. The file is the desired state and the canister the observed
+Every key is optional. A canister reporting Release `0.0.0` runs a CI dry 
+run's module, which is no Release: it sets no Release and shows no
+transition. The file is the desired state and the canister the observed
 one; the Installer keeps no state of its own, so a move from one Build or
 Release to another shows as a **transition** line until the canister has been
 upgraded.
@@ -392,6 +499,10 @@ ruby_wasm_ic_installer verify-init [--lock Gemfile.lock] [--yes]
 ruby_wasm_ic_installer prune   CANISTER [--dry-run] [icp options]
 ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade] [icp options]
 ruby_wasm_ic_installer setup   APP_DIR  [--yes | --check]
+ruby_wasm_ic_installer pack    APP_DIR  [--out WASM | --did | --fetch]
+ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [icp options]
+ruby_wasm_ic_installer secrets set    CANISTER NAME [--from-env VAR] [icp options]
+ruby_wasm_ic_installer secrets remove CANISTER NAME [icp options]
 ```
 
 `CANISTER` is the canister's name in your `icp.yaml`, or its principal. icp
@@ -426,7 +537,9 @@ target refuses.
   encodings as the canister's Ruby 3.3.
 - **Two halves, one version.** The canister half is vendored into the
   Application, so it can be older than this gem. `installed` reports a
-  `protocol` number (3 from 0.3.0, 4 from 0.5.0, 5 from 0.6.0). Against
+  `protocol` number (3 from 0.3.0, 4 from 0.5.0, 5 from 0.6.0, 6 from
+  0.7.0). Against protocol 5 it installs as 0.6.0 did, keeps no secrets, and
+  says the canister half carries no Boot Manifest. Against
   protocol 4 the Installer installs gems but no Application, and records no
   generations that ran, so `prune` keeps only what the running and pending
   setups name and `rollback` is refused. Against protocol 3 the

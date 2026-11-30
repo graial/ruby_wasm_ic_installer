@@ -22,12 +22,14 @@ class InMemoryCanister
   # install_verify. `protocol_two!` answers as 0.2.x's did: no `linked`.
   # `protocol_three!` answers as 0.3.x and 0.4.x's did: no `boot`.
   # `protocol_four!` answers as 0.5.x's did: no `history`.
+  # `protocol_five!` answers as 0.6.x's did: no Boot Manifest fields.
   attr_accessor :build, :release, :linked
 
   def protocol_one! = @protocol = 1
   def protocol_two! = @protocol = 2
   def protocol_three! = @protocol = 3
   def protocol_four! = @protocol = 4
+  def protocol_five! = @protocol = 5
 
   def initialize(dir)
     @dir = dir
@@ -42,7 +44,7 @@ class InMemoryCanister
   def fail_after(n) = @fail_after = n
 
   # `icp deploy --mode upgrade`: the module is installed again, so it boots.
-  def deploy
+  def deploy(**)
     @deploys += 1
     upgrade!
   end
@@ -87,6 +89,14 @@ class InMemoryCanister
       r[:setup] &&= C.record(r[:setup], :generation, :load_paths, :application)
       install_commit(r)
     when "install_remove" then install_remove(values.first)
+    when "install_secret_put"
+      raise ArgumentError, "no method install_secret_put" if @protocol
+
+      install_secret_put(values.first.map { |r| C.record(r, :path, :body) })
+    when "install_secret_remove"
+      raise ArgumentError, "no method install_secret_remove" if @protocol
+
+      install_secret_remove(values.first)
     when "install_verify"
       raise ArgumentError, "no method install_verify" if @protocol == 1
 
@@ -122,19 +132,30 @@ class InMemoryCanister
       fields << ["boot", C.sleb(3)]
       values["boot"] = opt_text.(value[:boot])
     end
-    unless @protocol
+    six = @protocol.nil?
+    unless @protocol && @protocol < 5
       fields += [["history", C.sleb(6)], ["applications", C.sleb(2)], ["application", C.sleb(3)],
                  ["running_application", C.sleb(3)]]
       values.merge!("applications" => C.texts_value(value[:applications]), "application" => opt_text.(value[:application]),
                     "running_application" => opt_text.(value[:running_application]))
       values["history"] = C.leb(value[:history].size) + value[:history].map do |h|
-        C.record_value("generation" => C.nat64_value(h[:generation]), "build" => opt_text.(h[:build]),
+        ran_values = { "generation" => C.nat64_value(h[:generation]), "build" => opt_text.(h[:build]),
                        "release" => opt_text.(h[:release]), "boot" => opt_text.(h[:boot]),
-                       "load_paths" => C.texts_value(h[:load_paths]), "application" => opt_text.(h[:application]))
+                       "load_paths" => C.texts_value(h[:load_paths]), "application" => opt_text.(h[:application]) }
+        ran_values.merge!("manifest" => opt_text.(h[:manifest]), "secrets" => C.texts_value(h[:secrets])) if six
+        C.record_value(ran_values)
       end.join.b
     end
-    ran = C.record_type([["generation", C.sleb(C::NAT64)], ["build", C.sleb(3)], ["release", C.sleb(3)],
-                         ["boot", C.sleb(3)], ["load_paths", C.sleb(2)], ["application", C.sleb(3)]])
+    if six
+      fields += [["manifest", C.sleb(3)], ["env", C.sleb(2)], ["secrets", C.sleb(2)], ["shadowed", C.sleb(2)],
+                 ["manifest_problems", C.sleb(2)], ["data", C.sleb(2)]]
+      values.merge!("manifest" => opt_text.(value[:manifest]),
+                    **%w[env secrets shadowed manifest_problems data].to_h { [_1, C.texts_value(value[_1.to_sym])] })
+    end
+    ran_fields = [["generation", C.sleb(C::NAT64)], ["build", C.sleb(3)], ["release", C.sleb(3)],
+                  ["boot", C.sleb(3)], ["load_paths", C.sleb(2)], ["application", C.sleb(3)]]
+    ran_fields += [["manifest", C.sleb(3)], ["secrets", C.sleb(2)]] if six
+    ran = C.record_type(ran_fields)
     table = C.types(C.record_type(fields), "\x6e".b + C.sleb(C::NAT64), "\x6d".b + C.sleb(C::TEXT),
                     "\x6e".b + C.sleb(C::TEXT), "\x6e".b + C.sleb(2), ran, "\x6d".b + C.sleb(5))
     body = C.record_value(values)

@@ -71,6 +71,38 @@ _Avoid_: deploy, release (a Release is the builder's)
 **Rollback**:
 A new Generation with the same contents as one that ran before. It changes neither the packed Application nor the Application's own data.
 
+### What a canister sets up at boot
+
+**Boot Manifest**:
+What a canister sets up at every boot before its server starts, declared in `.ruby_wasm_ic_installer.yml`: its environment, its secrets, its load path, and the settings handed to the server. It names no server, so the server can be swapped and the Boot Manifest kept. The Installer carries it out, and makes no promise about what any server does with it.
+_Avoid_: boot config, environment (alone), declared environment
+
+**Drawn Secret**:
+A secret the canister makes for itself at its first boot and keeps until it is removed or the canister is reinstalled. It belongs to no Generation, so a Rollback keeps it.
+_Avoid_: generated secret, random key
+
+**Provided Secret**:
+A secret the developer names and sends to the canister on purpose, such as a Rails master key. It is kept out of git, logs and `status`, but not away from the subnet's node providers.
+_Avoid_: credential, env secret
+
+**Shadowed**:
+Said of a name the Boot Manifest declares when a value is already in the canister's environment at boot (a canister environment variable): the existing value wins.
+
+**Data path**:
+A name the Boot Manifest gives to a file or folder of the app's own under `/data`, so packed and installed code find it by name. It may not be, or lie inside, one of the Installer's own paths.
+_Avoid_: storage key, data dir (the whole of `/data`)
+
+**Status visibility**:
+Who may read what the Canister half reports about itself (`installed`): the canister's controllers, or anyone. Compiled with the Boot Manifest but not part of it, since it changes no boot.
+
+**Manifest problem**:
+Something the Installer could not set up at boot as the Boot Manifest asks, recorded while the boot goes on. It is not a Boot outcome, which only the app reports. A Provided Secret not yet sent is not one.
+_Avoid_: boot error (that's the app's), manifest failure
+
+**Server settings**:
+The part of the Boot Manifest the Installer passes to the server unread. The server it is meant for checks it.
+_Avoid_: server config
+
 ### The two halves
 
 **Canister half**:

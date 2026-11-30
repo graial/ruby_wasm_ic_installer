@@ -234,7 +234,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       @canister.build = "minimal"
       @canister.release = "0.12.0"
       report = build(config: config("build: full\nrelease: 0.13.0\n")).install(lockfile(%w[rack 3.1.8]))
-      expect(report).to include("canister: protocol 5, build minimal, release 0.12.0",
+      expect(report).to include("canister: protocol 6, build minimal, release 0.12.0",
                                 "transition: the canister runs minimal 0.12.0; this is for full 0.13.0")
     end
 
@@ -471,7 +471,7 @@ RSpec.describe "gems first, then a new module" do
       canister.release = "0.14.0"
       canister.upgrade!
       expect(require("rack")).to be(true)
-      expect(installer.status).to include("canister: protocol 5, build full, release 0.14.0")
+      expect(installer.status).to include("canister: protocol 6, build full, release 0.14.0")
     end
   end
 end

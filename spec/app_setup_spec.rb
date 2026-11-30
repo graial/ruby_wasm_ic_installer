@@ -18,7 +18,7 @@ RSpec.describe RubyWasmIcInstaller::AppSetup do
   end
 
   def setup(input: "", tty: false) = RubyWasmIcInstaller::AppSetup.new(@app, io: @out, input: StringIO.new(input), tty: tty)
-  def read(name) = File.read(File.join(@app, name))
+  def read(name) = File.read(File.join(@app, name), encoding: "UTF-8")
   def vendored = File.join(@app, "vendor/ruby_wasm_ic_installer/ruby_wasm_ic_installer/canister.rb")
 
   it "declares Installed with the fields the canister half replies with, boot an Opt[Text]" do
@@ -32,7 +32,8 @@ RSpec.describe RubyWasmIcInstaller::AppSetup do
   describe "on a fresh Application" do
     it "writes the Declarations block, the app.rb block after the magic comment, and the canister half" do
       written = setup.run.map { _1.path.delete_prefix("#{@app}/") }
-      expect(written).to eq(["ic-interface.rb", "app.rb", "vendor/ruby_wasm_ic_installer/ruby_wasm_ic_installer/canister.rb"])
+      expect(written).to eq(["ic-interface.rb", "app.rb", "vendor/ruby_wasm_ic_installer/ruby_wasm_ic_installer/canister.rb",
+                            "boot_manifest.rb"])
       expect(read("ic-interface.rb")).to eq("update :hello, takes: [], returns: Text\n\n#{s::INTERFACE}")
       expect(read("app.rb")).to eq("# frozen_string_literal: true\n#{s::APP}\ndef hello = \"hi\"\n")
       expect(File.read(vendored)).to eq(File.read(s::CANISTER_SOURCE))
@@ -40,7 +41,7 @@ RSpec.describe RubyWasmIcInstaller::AppSetup do
     end
 
     it "asks nothing, since nothing of the author's is replaced" do
-      expect(setup(tty: true).run.size).to eq(3)
+      expect(setup(tty: true).run.size).to eq(4)
       expect(@out.string).not_to include("Apply?")
     end
 
@@ -71,7 +72,7 @@ RSpec.describe RubyWasmIcInstaller::AppSetup do
       external = Encoding.default_external
       begin
         Encoding.default_external = Encoding::US_ASCII
-        expect(setup.run.size).to eq(3)
+        expect(setup.run.size).to eq(4)
       ensure
         Encoding.default_external = external
       end
@@ -97,8 +98,8 @@ RSpec.describe RubyWasmIcInstaller::AppSetup do
     it "shows the diff and writes nothing unless told yes" do
       expect { setup(input: "n\n", tty: true).run }.to raise_error(s::Aborted, "aborted: nothing was written")
       expect(@out.string).to include("These lines differ", "--- a/ic-interface.rb", "+++ b/ic-interface.rb",
-                                     "-query  :installed,      takes: [],                  returns: Text",
-                                     "+query  :installed,      takes: [],                  returns: :Installed",
+                                     "-query  :installed,             takes: [],                  returns: Text",
+                                     "+query  :installed,             takes: [],                  returns: :Installed",
                                      "Apply? [y/N]")
       expect(read("ic-interface.rb")).to include("returns: Text\n#{s::CLOSE}")
     end
@@ -133,7 +134,7 @@ RSpec.describe RubyWasmIcInstaller::AppSetup do
   describe "--check" do
     it "exits 1 with the diffs while setup would change something, and 0 once it would not" do
       expect(setup.check).to eq(1)
-      expect(@out.string).to include("--- /dev/null", "+++ b/vendor/ruby_wasm_ic_installer", "setup would change 3 file(s)")
+      expect(@out.string).to include("--- /dev/null", "+++ b/vendor/ruby_wasm_ic_installer", "setup would change 4 file(s)")
       setup.run
       expect(setup.check).to eq(0)
       expect(@out.string).to include("setup is current")

@@ -72,7 +72,7 @@ RSpec.describe RubyWasmIcInstaller::AppFiles do
   it "refuses a folder that isn't there, or holds nothing git would track" do
     expect { prepare(File.join(@project, "nope")) }.to raise_error(described_class::Refused, /no folder at .*nope/)
     FileUtils.mkdir_p(File.join(@project, "empty"))
-    expect { prepare(File.join(@project, "empty")) }.to raise_error(described_class::Refused, /nothing in .*empty that git would track/)
+    expect { prepare(File.join(@project, "empty")) }.to raise_error(described_class::Refused, /nothing in .*empty that git would track and export/)
   end
 
   it "refuses an Application, and a folder inside one, which the packer packs whole" do
@@ -88,8 +88,27 @@ RSpec.describe RubyWasmIcInstaller::AppFiles do
     write("rails/config/credentials/production.key", "secret")
     git("-C", @project, "add", "-f", "rails/config/master.key", "rails/config/credentials/production.key")
     expect { prepare }.to raise_error(described_class::Refused) { |e|
-      expect(e.message).to include("config/master.key", "config/credentials/production.key", "never sent")
+      expect(e.message).to include("config/master.key", "config/credentials/production.key", "never sent",
+                                   "secrets set CANISTER RAILS_MASTER_KEY")
     }
+  end
+
+  it "leaves unsent what .gitattributes marks export-ignore, and says so" do
+    write("rails/.gitattributes", "test/** export-ignore\nexcluded_gems.yml export-ignore\n")
+    write("rails/test/models/book_test.rb", "# frozen_string_literal: true\n")
+    write("rails/excluded_gems.yml", "nokogiri:\n  why: no\n")
+    git("-C", @project, "add", ".")
+    app = prepare
+    expect(app.files.keys).not_to include("test/models/book_test.rb", "excluded_gems.yml")
+    expect(app.files.keys).to include(".gitattributes", "config.ru")
+    expect(app.unexported).to eq(["excluded_gems.yml", "test/models/book_test.rb"])
+  end
+
+  it "doesn't refuse Rails' keys that export-ignore leaves unsent" do
+    write("rails/.gitattributes", "config/master.key export-ignore\n")
+    write("rails/config/master.key", "secret")
+    git("-C", @project, "add", "-f", "rails/config/master.key")
+    expect(prepare.unexported).to eq(["config/master.key"])
   end
 
   it "refuses a symlink that leads out of the folder, and follows one that stays inside" do

@@ -22,9 +22,9 @@ RSpec.describe RubyWasmIcInstaller::Canister do
   def refused(&blk) = expect(&blk).to(raise_error(IC::Refusal))
   def gems_dir = File.join(@data, "gems")
 
-  describe "installed, as protocol 5" do
+  describe "installed, as protocol 6" do
     it "reports the protocol, the builder's Build, Release and linked extensions when it says them, and no load failures" do
-      expect(installed).to include(protocol: 5, build: nil, release: nil, linked: nil, load_failures: [])
+      expect(installed).to include(protocol: 6, build: nil, release: nil, linked: nil, load_failures: [])
       IC.const_set(:BUILD, "full")
       IC.const_set(:RELEASE, "0.0.0")
       IC.const_set(:LINKED_EXTENSIONS, %w[json/ext/parser stringio].freeze)
@@ -71,7 +71,7 @@ RSpec.describe RubyWasmIcInstaller::Canister do
       IC.const_set(:RELEASE, "0.15.0")
       described_class.boot!
       expect(installed[:history]).to eq([{ generation: 1, build: "full", release: "0.15.0", boot: nil,
-                                           load_paths: ["rack-3.1.8/lib"], application: nil }])
+                                           load_paths: ["rack-3.1.8/lib"], application: nil, manifest: nil, secrets: [] }])
       described_class.boot_finished
       expect(installed[:history].first).to include(boot: "booted", load_paths: ["rack-3.1.8/lib"])
     ensure

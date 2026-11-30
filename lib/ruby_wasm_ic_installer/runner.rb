@@ -51,10 +51,14 @@ module RubyWasmIcInstaller
     end
 
     # `icp deploy <canister> --mode upgrade`: builds and installs the project's
-    # module as an upgrade, which boots the canister again.
-    def deploy
-      out, err, status = utf8(*@spawn.call(@icp, "deploy", @canister, "--mode", "upgrade", *@icp_args))
-      raise CallError, failure("icp deploy #{@canister} --mode upgrade", out, err) unless status.success?
+    # module as an upgrade, which boots the canister again. With `mode: nil`,
+    # icp chooses (a new canister is created and installed); `cycles` goes to
+    # a new mainnet canister.
+    def deploy(mode: "upgrade", cycles: nil)
+      argv = [@icp, "deploy", @canister, *(mode ? ["--mode", mode] : []), *(cycles ? ["--cycles", cycles.to_s] : []),
+              *@icp_args]
+      out, err, status = utf8(*@spawn.call(*argv))
+      raise CallError, failure(argv.drop(1).first(4).join(" ").prepend("icp "), out, err) unless status.success?
 
       out
     end

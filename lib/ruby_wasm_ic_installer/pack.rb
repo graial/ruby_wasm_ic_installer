@@ -1,0 +1,189 @@
+# frozen_string_literal: true
+
+require "digest"
+require "fileutils"
+require "net/http"
+require "open3"
+require "pathname"
+require "rbconfig"
+require "securerandom"
+require "uri"
+
+module RubyWasmIcInstaller
+  # `ruby_wasm_ic_installer pack APP_DIR --out WASM` (decisions 4 and 14):
+  # compiles the Boot Manifest into the Application, fetches the Base Module
+  # for the config's Build and Release and that Release's packer, checks both,
+  # and packs. The config is the only pin of Build and Release.
+  #
+  # What it trusts, in order: the `<file>.sha256` the Release publishes
+  # beside each file (sha256sum's format, as ruby_wasm_builder does from
+  # 0.15.0 at least); else base_sha256: and packer_sha256: in the config;
+  # with neither it refuses. When both are there and disagree, it refuses and
+  # names both. Downloads are cached per Release under the cache folder and
+  # checked on every use.
+  #
+  # The packer's own rules apply: it writes OUT.did and canister.yaml beside
+  # OUT.wasm, so each Application packs into a folder of its own, and the
+  # salt file must lie inside that folder (--rand-salt-file): it is
+  # <that folder>/rand_salt. `pack` creates it when it is missing (32 random
+  # bytes, mode 0600), since every icp command fails while it is; `deploy`
+  # writes a fresh one.
+  class Pack
+    RELEASES_URL = "https://gitlab.com/api/v4/projects/86092698/packages/generic/ruby-wasm-builder/%<release>s/"
+
+    class Refused < Error; end
+
+    # `fetch` is called as fetch.(url) and returns the body, or nil when the
+    # server has no such file; the default follows redirects over HTTPS.
+    # `spawn` runs the packer: spawn.(*argv) returns [output, status].
+    def initialize(config:, cache:, io: $stdout, fetch: nil, spawn: nil, releases_url: RELEASES_URL)
+      @config = config
+      @cache = cache
+      @io = io
+      @fetch = fetch || method(:http_get)
+      @spawn = spawn || Open3.method(:capture2e)
+      @releases_url = releases_url
+    end
+
+    def base_name = "ruby-3.3-wasm32-unknown-icp-#{build}-#{release}.wasm"
+    def packer_name = "packer-#{release}.tar.gz"
+
+    # Fetches and checks the Base Module and the packer; [base path, packer dir].
+    def fetch
+      dir = File.join(@cache, "builder", release)
+      FileUtils.mkdir_p(dir)
+      base = fetched(dir, base_name, expected(base_name, @config.base_sha256, "base_sha256"))
+      tarball = fetched(dir, packer_name, expected(packer_name, @config.packer_sha256, "packer_sha256"))
+      [base, unpacked(tarball)]
+    end
+
+    # The whole pack: the Boot Manifest compiled, the salt file there, the
+    # Release's files fetched and checked, the packer run.
+    def run(app_dir, out:)
+      app_dir = application!(app_dir)
+      manifest = BootManifest.new(@config)
+      @io.puts(manifest.write(app_dir) ? "wrote #{BootManifest::FILE} (boot manifest #{manifest.digest})" \
+                                       : "#{BootManifest::FILE} is current (boot manifest #{manifest.digest})")
+      out = File.expand_path(out)
+      salt = salt!(@config.salt_file(out))
+      base, packer = fetch
+      rel_salt = Pathname(salt).relative_path_from(Pathname(File.dirname(out))).to_s
+      packer!(packer, "--rand-salt-file", rel_salt,
+              *(@config.log_memory_limit ? ["--log-memory-limit", @config.log_memory_limit.to_s] : []),
+              base, app_dir, out)
+      @io.puts("packed #{out} on #{build} #{release}")
+      out
+    end
+
+    # The Committed interface: ic-interface.did, written beside
+    # ic-interface.rb from the packer's --did, which needs no Base Module.
+    def did(app_dir)
+      app_dir = application!(app_dir)
+      _, packer = fetch
+      text = packer!(packer, "--did", app_dir, quiet: true)
+      path = File.join(app_dir, "ic-interface.did")
+      File.write(path, text)
+      @io.puts("wrote #{path}")
+      path
+    end
+
+    private
+
+    def build
+      @config.build or raise Refused, "pack needs build: in #{Config::FILE}: it is the only pin of the Build"
+    end
+
+    def release
+      @config.release or raise Refused, "pack needs release: in #{Config::FILE}: it is the only pin of the Release"
+    end
+
+    def url(name) = format(@releases_url, release: release) + name
+
+    def application!(app_dir)
+      app_dir = File.expand_path(app_dir)
+      raise Error, "#{app_dir} has no app.rb: it is not an Application" unless File.file?(File.join(app_dir, "app.rb"))
+
+      app_dir
+    end
+
+    # The salt file, created when missing; never overwritten here.
+    def salt!(path)
+      return path if File.file?(path)
+
+      FileUtils.mkdir_p(File.dirname(path))
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { _1.write(SecureRandom.random_bytes(32)) }
+      @io.puts("wrote a salt to #{path} (keep it out of version control)")
+      path
+    end
+
+    # Runs the packer; its output.
+    def packer!(packer, *args, quiet: false)
+      argv = [RbConfig.ruby, File.join(packer, "pack.rb"), *args]
+      output, status = @spawn.call(*argv)
+      @io.puts(output) unless quiet || output.to_s.empty?
+      raise Error, "the packer failed (exit #{status.exitstatus}): #{argv.join(' ')}\n#{output}" unless status.success?
+
+      output
+    end
+
+    # The sha256 the Release publishes beside the file, if it does.
+    def published(name)
+      body = @fetch.call(url("#{name}.sha256"))
+      body && body[/\A\s*(\h{64})\b/, 1]&.downcase
+    end
+
+    def expected(name, pinned, key)
+      from_release = published(name)
+      if from_release && pinned && from_release != pinned
+        raise Refused, "#{name}: the Release's #{name}.sha256 says #{from_release}, #{Config::FILE}'s #{key} says " \
+                       "#{pinned}: nothing was packed"
+      end
+      return from_release || pinned if from_release || pinned
+
+      raise Refused, "#{name}: Release #{release} publishes no #{name}.sha256, and #{Config::FILE} has no " \
+                     "#{key}: pin its sha256 there; nothing was packed"
+    end
+
+    # The cached file, fetched if absent, checked every time.
+    def fetched(dir, name, sha)
+      path = File.join(dir, name)
+      unless File.file?(path)
+        body = @fetch.call(url(name)) or raise Refused, "#{url(name)}: not found"
+        File.binwrite("#{path}.part", body)
+        File.rename("#{path}.part", path)
+      end
+      got = Digest::SHA256.file(path).hexdigest
+      return path if got == sha
+
+      File.delete(path)
+      raise Refused, "#{name}: sha256 is #{got}, expected #{sha}: removed it from the cache; nothing was packed"
+    end
+
+    def unpacked(tarball)
+      dir = tarball.delete_suffix(".tar.gz")
+      return dir if File.file?(File.join(dir, "pack.rb"))
+
+      FileUtils.rm_rf(dir)
+      FileUtils.mkdir_p(dir)
+      out, status = @spawn.call("tar", "-xzf", tarball, "-C", dir, "--strip-components=1")
+      raise Error, "could not unpack #{tarball}: #{out}" unless status.success?
+      raise Error, "#{tarball} holds no pack.rb" unless File.file?(File.join(dir, "pack.rb"))
+
+      dir
+    end
+
+    def http_get(url, redirects: 5)
+      uri = URI(url)
+      res = Net::HTTP.get_response(uri)
+      case res
+      when Net::HTTPSuccess then res.body
+      when Net::HTTPNotFound then nil
+      when Net::HTTPRedirection
+        raise Error, "#{url}: too many redirects" if redirects.zero?
+
+        http_get(URI.join(url, res["location"]).to_s, redirects: redirects - 1)
+      else raise Error, "#{url}: #{res.code} #{res.message}"
+      end
+    end
+  end
+end

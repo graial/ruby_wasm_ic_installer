@@ -8,6 +8,16 @@
 # it loads on a `minimal` canister, so it names no Encoding constant and
 # requires nothing.
 #
+# The Boot Manifest (0.7.0) comes compiled, as Ruby literals, in the
+# Application's boot_manifest.rb, which app.rb's block loads first as
+# RubyWasmIcInstaller::BOOT_MANIFEST. At every boot, before the app's own
+# lines, `boot!` carries it out: the setup file (gem paths, the Installed
+# Application), then ENV (the plain values, then the Drawn and the Provided
+# Secrets; a name already in ENV wins and is noted as shadowed), then the
+# load path (`require "bundler/setup"` does nothing; the Stand-ins first).
+# Nothing it does for the manifest raises: a failure is a Manifest problem,
+# reported by `installed`, and the boot goes on.
+#
 # The layout it keeps (W29, Q7 to Q11):
 #   /data/gems/<name>-<version>/...     one directory per gem version, complete
 #   /data/gems/.partial/<name>-<version>/  a version still arriving
@@ -17,20 +27,31 @@
 #   /data/application/.partial/<digest>/  a version still arriving
 #   /data/history                       the generations that ran, newest last:
 #                                       one tab-separated line each
+#   /data/secrets/drawn/<NAME>          a Drawn Secret, drawn at the first boot
+#                                       that declares it, kept until removed
+#   /data/secrets/provided/<NAME>       a Provided Secret, as install_secret_put
+#                                       sent it
+# Secrets belong to no generation: an upgrade, a Rollback and install_remove
+# leave them as they are (ADR 0003).
 # An Installed Application version travels as the unit
 # "application/<digest>", where a gem travels as "<name>-<version>".
 # A version arrives into .partial by install_put and is renamed into place by
 # install_commit, which also writes the setup file, last, once every gem it
 # names is complete. A new setup file takes effect at the next boot. A version
 # is removed only by install_remove, and never while the running boot or the
-# pending one names it. Every method is for the canister's controllers only.
+# pending one names it. Every method is for the canister's controllers only;
+# `installed` too, unless the Boot Manifest's status_visibility is "public".
 module RubyWasmIcInstaller
   module Canister
     # The version of this half's API, reported by `installed`. 1 had no
     # protocol field; 2 adds protocol, build, release, load_failures and
     # install_verify; 3 adds linked; 4 adds boot, the Boot outcome; 5 adds
-    # history, the generations that ran, and the Installed Application.
-    PROTOCOL = 5
+    # history, the generations that ran, and the Installed Application; 6
+    # adds the Boot Manifest (manifest, env, secrets, shadowed,
+    # manifest_problems, data), install_secret_put and install_secret_remove,
+    # and the manifest and secrets each generation that ran booted with, and
+    # makes `installed` controllers-only unless declared public.
+    PROTOCOL = 6
     MAX_FAILURES = 50
     HISTORY_MAX = 20
 
@@ -40,7 +61,13 @@ module RubyWasmIcInstaller
     module RequireRecorder
       private
 
-      def require(name) = RubyWasmIcInstaller::Canister.record_require { super }
+      # `require "bundler/setup"` does nothing on the canister: every gem is
+      # already on the load path, and there is nothing to resolve.
+      def require(name)
+        return false if name == "bundler/setup" && RubyWasmIcInstaller::Canister.booted?
+
+        RubyWasmIcInstaller::Canister.record_require { super }
+      end
     end
 
     # A gem version's directory: a gem name, a dash, a version.
@@ -51,6 +78,11 @@ module RubyWasmIcInstaller
     # An Installed Application version's name: its digest's first 12 hex.
     DIGEST = /\A[0-9a-f]{12}\z/
     APPLICATION = "application"
+    # A name the Boot Manifest sets in ENV.
+    ENV_NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
+    MAX_SECRET = 64 * 1024
+    EMPTY_MANIFEST = { digest: nil, env: {}, secrets: {}, stand_ins: nil, server: {}, data: {},
+                       status_visibility: "controllers" }.freeze
 
     class << self
       # The running generation (the setup file this boot loaded), or nil.
@@ -68,6 +100,30 @@ module RubyWasmIcInstaller
       def history_file = File.join(data_dir, "history")
       def applications_dir = File.join(data_dir, APPLICATION)
       def application_partial_dir = File.join(applications_dir, ".partial")
+      def secrets_dir = File.join(data_dir, "secrets")
+      def drawn_dir = File.join(secrets_dir, "drawn")
+      def provided_dir = File.join(secrets_dir, "provided")
+
+      # The compiled Boot Manifest the Application carries, or an empty one.
+      def manifest
+        m = defined?(RubyWasmIcInstaller::BOOT_MANIFEST) ? RubyWasmIcInstaller::BOOT_MANIFEST : {}
+        EMPTY_MANIFEST.merge(m.is_a?(Hash) ? m : {})
+      end
+
+      # The Boot Manifest's Server settings (its server: map), passed to the
+      # server unread; {} when it declares none.
+      def server_settings = manifest[:server] || {}
+
+      # A Data path: the file or folder the Boot Manifest's data: map gives
+      # this name, under the data directory. A name it doesn't declare raises
+      # KeyError. The file may not exist yet.
+      def data_path(name)
+        rel = manifest[:data].fetch(name.to_s) { raise KeyError, "the Boot Manifest declares no data: #{name}" }
+        File.join(data_dir, rel)
+      end
+
+      # Whether boot! has run in this Ruby (so the canister's require rules apply).
+      def booted? = !!@booted
 
       # The folder of the Installed Application this boot loaded, for app.rb
       # to load the app from; nil when the running generation names none.
@@ -81,8 +137,14 @@ module RubyWasmIcInstaller
         @failures = []
         @depth = 0
         @boot = nil
+        @problems = []
+        @shadowed = []
+        @secrets_present = []
         Object.prepend(RequireRecorder) unless Object.ancestors.include?(RequireRecorder)
         load(setup_file) if File.file?(setup_file)
+        @booted = true
+        set_env!
+        set_stand_ins!
         ran!
         self
       end
@@ -190,8 +252,42 @@ module RubyWasmIcInstaller
         "removed #{nv}"
       end
 
-      # installed: public, a query. What runs and what is waiting.
+      # install_secret_put: Provided Secrets, each file's path its name and its
+      # body its value, written for the next boot. Only a name the Boot
+      # Manifest declares `provided`.
+      def secret_put(files)
+        controller!
+        files.each do |f|
+          name = f[:path]
+          IC.refuse("not a secret name: #{name.inspect}") unless name.is_a?(String) && name =~ ENV_NAME
+          unless manifest[:secrets][name] == "provided"
+            IC.refuse("#{name} is not a Provided Secret in this module's Boot Manifest: declare it (#{name}: provided), pack and upgrade")
+          end
+          IC.refuse("#{name}: a secret is at most #{MAX_SECRET} bytes") if f[:body].bytesize > MAX_SECRET
+        end
+        mkdir_p(provided_dir)
+        files.each { |f| File.binwrite(File.join(provided_dir, f[:path]), f[:body]) }
+        "set #{files.map { _1[:path] }.join(', ')}; takes effect at the next boot"
+      end
+
+      # install_secret_remove: a Drawn or Provided Secret, by name. A Drawn
+      # one is drawn again at the next boot that declares it.
+      def secret_remove(name)
+        controller!
+        IC.refuse("not a secret name: #{name.inspect}") unless name.is_a?(String) && name =~ ENV_NAME
+        files = [File.join(drawn_dir, name), File.join(provided_dir, name)].select { File.file?(_1) }
+        IC.refuse("#{name} is not kept on this canister") if files.empty?
+        files.each { File.delete(_1) }
+        "removed #{name}; takes effect at the next boot"
+      end
+
+      # installed: a query, for controllers unless the Boot Manifest's
+      # status_visibility is "public". What runs and what is waiting.
       def installed
+        unless manifest[:status_visibility] == "public" || IC.caller.controller?
+          IC.refuse("only a controller may call installed (the Boot Manifest's status_visibility is controllers)")
+        end
+        m = manifest
         {
           running: running_generation,
           pending: pending_generation,
@@ -208,7 +304,13 @@ module RubyWasmIcInstaller
           history: history.reverse,
           applications: list(applications_dir),
           application: pending_application,
-          running_application: running_application
+          running_application: running_application,
+          manifest: m[:digest],
+          env: m[:env].map { |k, v| "#{k}=#{v}" },
+          secrets: secret_lines(m),
+          shadowed: (@shadowed || []).dup,
+          manifest_problems: (@problems || []).dup,
+          data: m[:data].map { |name, rel| "#{name} #{rel} #{size_of(File.join(data_dir, rel))}" }
         }
       end
 
@@ -245,6 +347,116 @@ module RubyWasmIcInstaller
 
       def describe(error) = "#{error.class}: #{error.message.lines.first.to_s.strip.tr("\t", " ")}"
 
+      # ENV from the Boot Manifest: the plain values, then each Drawn Secret
+      # (drawn the first time), then each Provided Secret that was sent. A
+      # name already in ENV (a canister environment variable) wins.
+      def set_env!
+        m = manifest
+        m[:env].each { |name, value| set!(name, value.to_s) }
+        m[:secrets].each do |name, kind|
+          if kind == "provided"
+            path = File.join(provided_dir, name)
+            next unless File.file?(path) # not sent yet: a warning on the host, not a problem
+
+            set!(name, File.binread(path))
+          else
+            set!(name, nil) { drawn(name, kind) }
+          end
+          @secrets_present << name if ENV.key?(name)
+        end
+      rescue StandardError, ScriptError => e
+        problem("env: #{describe(e)}")
+      end
+
+      # Sets one name, unless ENV has it; the block gives the value lazily.
+      def set!(name, value)
+        if ENV.key?(name)
+          @shadowed << name
+          return
+        end
+        value = yield if block_given?
+        ENV[name] = value if value
+      rescue StandardError, ScriptError => e
+        problem("#{name}: #{describe(e)}")
+      end
+
+      # A Drawn Secret: read back, or drawn and kept.
+      def drawn(name, kind)
+        path = File.join(drawn_dir, name)
+        return File.binread(path) if File.file?(path)
+
+        bytes = { "hex64" => 64 }[kind]
+        unless bytes
+          problem("#{name}: no such Drawn Secret format #{kind.inspect} (known: hex64)")
+          return nil
+        end
+        value = Random.urandom(bytes).unpack1("H*")
+        mkdir_p(drawn_dir)
+        File.binwrite(path, value)
+        value
+      end
+
+      # The Stand-ins folder of the running Installed Application, first on
+      # the load path.
+      def set_stand_ins!
+        rel = manifest[:stand_ins]
+        return unless rel && application_dir
+
+        dir = File.join(application_dir, rel)
+        if File.directory?(dir)
+          $LOAD_PATH.unshift(dir) unless $LOAD_PATH.first == dir
+        else
+          problem("stand_ins: no folder #{rel} in the Installed Application #{running_application}")
+        end
+      rescue StandardError => e
+        problem("stand_ins: #{describe(e)}")
+      end
+
+      def problem(text)
+        @problems ||= []
+        @problems << text if @problems.size < MAX_FAILURES
+      end
+
+      # Each declared secret with its kind and state, and kept ones no longer
+      # declared. Never a value.
+      def secret_lines(m)
+        declared = m[:secrets].map do |name, kind|
+          state =
+            if (@shadowed || []).include?(name) then "shadowed"
+            elsif kind == "provided" then File.file?(File.join(provided_dir, name)) ? "sent" : "missing"
+            else File.file?(File.join(drawn_dir, name)) ? "drawn" : "missing"
+            end
+          "#{name} #{kind == 'provided' ? 'provided' : 'drawn'} #{state}"
+        end
+        kept = (list_files(drawn_dir) + list_files(provided_dir)).uniq - m[:secrets].keys
+        declared + kept.sort.map { "#{_1} kept no-longer-declared" }
+      end
+
+      def list_files(dir)
+        return [] unless File.directory?(dir)
+
+        Dir.children(dir).reject { _1.start_with?(".") }.select { File.file?(File.join(dir, _1)) }
+      end
+
+      # Bytes in a file, or in every file under a folder; "absent" if neither.
+      def size_of(path)
+        return File.size(path).to_s if File.file?(path)
+        return "absent" unless File.directory?(path)
+
+        total = 0
+        stack = [path]
+        until stack.empty?
+          d = stack.pop
+          Dir.children(d).each do |c|
+            full = File.join(d, c)
+            if File.directory?(full) && !File.symlink?(full) then stack << full
+            elsif File.file?(full) then total += File.size(full)
+            end
+          end
+        end
+        total.to_s
+      end
+
       # Notes the running generation in the history, with the Build and
       # Release it booted under and its Boot outcome so far, replacing an
       # earlier boot of the same generation. A history it cannot write is
@@ -254,7 +466,7 @@ module RubyWasmIcInstaller
 
         entry = { generation: running_generation, build: builder_const(:BUILD), release: builder_const(:RELEASE),
                   boot: @boot, load_paths: (@running_paths || []).map { _1.delete_prefix("#{gems_dir}/") },
-                  application: running_application }
+                  application: running_application, manifest: manifest[:digest], secrets: (@secrets_present || []).dup }
         lines = (history.reject { _1[:generation] == running_generation } << entry).map { history_line(_1) }
         File.write(history_file, lines.last(HISTORY_MAX).join)
       rescue SystemCallError
@@ -262,7 +474,8 @@ module RubyWasmIcInstaller
       end
 
       def history_line(h)
-        "#{[h[:generation], h[:build], h[:release], h[:boot], h[:load_paths].join(' '), h[:application]].join("\t")}\n"
+        "#{[h[:generation], h[:build], h[:release], h[:boot], h[:load_paths].join(' '), h[:application], h[:manifest],
+            (h[:secrets] || []).join(' ')].join("\t")}\n"
       end
 
       # The generations that ran, oldest first.
@@ -270,10 +483,11 @@ module RubyWasmIcInstaller
         return [] unless File.file?(history_file)
 
         File.foreach(history_file).map do |line|
-          gen, build, release, boot, paths, app = line.chomp.split("\t", -1)
+          gen, build, release, boot, paths, app, digest, secrets = line.chomp.split("\t", -1)
           blank = ->(v) { v.nil? || v.empty? ? nil : v }
           { generation: gen.to_i, build: blank.(build), release: blank.(release), boot: blank.(boot),
-            load_paths: paths.to_s.split(" "), application: blank.(app) }
+            load_paths: paths.to_s.split(" "), application: blank.(app), manifest: blank.(digest),
+            secrets: secrets.to_s.split(" ") }
         end
       end
 
@@ -406,5 +620,7 @@ def install_commit(request) = RubyWasmIcInstaller::Canister.commit(request)
 def install_remove(name_version) = RubyWasmIcInstaller::Canister.remove(name_version)
 def install_verify(names) = RubyWasmIcInstaller::Canister.verify(names)
 def installed = RubyWasmIcInstaller::Canister.installed
+def install_secret_put(files) = RubyWasmIcInstaller::Canister.secret_put(files)
+def install_secret_remove(name) = RubyWasmIcInstaller::Canister.secret_remove(name)
 
 RubyWasmIcInstaller::Canister.boot! if defined?(IC::DATA_DIR)

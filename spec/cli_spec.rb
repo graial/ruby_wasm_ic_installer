@@ -181,6 +181,69 @@ RSpec.describe RubyWasmIcInstaller::CLI do
     expect(cli("setup", app, "--yes")).to eq(0)
   end
 
+  describe "secrets" do
+    around do |ex|
+      ex.run
+    ensure
+      ENV.delete("RWI_CLI_KEY")
+      ENV.delete("RWI_FROM")
+    end
+
+    before do
+      @config = File.join(@dir, RubyWasmIcInstaller::Config::FILE)
+      File.write(@config, "secrets:\n  RWI_CLI_KEY: provided\n")
+      stub_const("RubyWasmIcInstaller::BOOT_MANIFEST", { secrets: { "RWI_CLI_KEY" => "provided" } })
+      @canister.upgrade!
+    end
+
+    it "sets a Provided Secret from stdin or --from-env, and removes it" do
+      expect(cli("secrets", "set", "my_app", "RWI_CLI_KEY", "--config", @config, input: "from-stdin\n")).to eq(0)
+      expect(@out.string).to include("secret RWI_CLI_KEY: set RWI_CLI_KEY")
+      expect(File.read(File.join(@canister.dir, "secrets/provided/RWI_CLI_KEY"))).to eq("from-stdin")
+      ENV["RWI_FROM"] = "from-env"
+      expect(cli("secrets", "set", "my_app", "RWI_CLI_KEY", "--from-env", "RWI_FROM", "--config", @config)).to eq(0)
+      expect(File.read(File.join(@canister.dir, "secrets/provided/RWI_CLI_KEY"))).to eq("from-env")
+      expect(cli("secrets", "remove", "my_app", "RWI_CLI_KEY")).to eq(0)
+      expect(@out.string).to include("removed RWI_CLI_KEY")
+    end
+
+    it "exits 2 on a usage error or a missing variable" do
+      expect(cli("secrets", "show", "my_app", "X")).to eq(2)
+      expect(@err.string).to include("secrets takes set or remove")
+      expect(cli("secrets", "set", "my_app", "RWI_CLI_KEY", "--from-env", "RWI_NOT_SET", "--config", @config)).to eq(2)
+      expect(@err.string).to include("no such variable here")
+    end
+  end
+
+  describe "pack and deploy" do
+    it "packs only with --out, and fetches with --fetch" do
+      app = File.join(@dir, "app")
+      Dir.mkdir(app)
+      File.write(File.join(app, "app.rb"), "")
+      config = File.join(@dir, RubyWasmIcInstaller::Config::FILE)
+      File.write(config, "build: full\nrelease: 0.15.0\n")
+      expect(cli("pack", app, "--config", config)).to eq(2)
+      expect(@err.string).to include("pack needs --out WASM, or packed_module:")
+      fetch = ->(_) {}
+      @out = StringIO.new
+      @err = StringIO.new
+      status = described_class.start(["pack", app, "--fetch", "--config", config, "--cache", File.join(@dir, "c")],
+                                     out: @out, err: @err, fetch: fetch)
+      expect(status).to eq(2)
+      expect(@err.string).to include("publishes no ruby-3.3-wasm32-unknown-icp-full-0.15.0.wasm.sha256")
+    end
+
+    it "deploys" do
+      config = File.join(@dir, RubyWasmIcInstaller::Config::FILE)
+      File.write(config, "packed_module: deploy/backend.wasm\n")
+      expect(cli("deploy", "my_app", "--lock", @lock, "--config", config)).to eq(0)
+      expect(@out.string).to include("wrote a fresh salt to #{File.join(@dir, 'deploy/rand_salt')}", "call icp deploy --mode upgrade")
+      File.write(config, "")
+      expect(cli("deploy", "my_app", "--lock", @lock, "--config", config)).to eq(2)
+      expect(@err.string).to include("no packed_module:")
+    end
+  end
+
   it "prints usage, help and the version" do
     expect(cli("--help")).to eq(0)
     expect(@out.string).to include("Usage:", "ruby_wasm_ic_installer setup   APP_DIR")
@@ -202,6 +265,7 @@ RSpec.describe RubyWasmIcInstaller::CLI do
   end
 
   it "exits 1 when the canister refuses" do
+    stub_const("RubyWasmIcInstaller::BOOT_MANIFEST", { status_visibility: "public" }) # so installed answers
     IC.controller = false
     expect(cli("install", "my_app", "--lock", @lock)).to eq(1)
     expect(@err.string).to include("refused: only a controller may install code")

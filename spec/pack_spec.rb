@@ -1,0 +1,134 @@
+# frozen_string_literal: true
+
+require "digest"
+require "stringio"
+
+# `pack` (0.7.0, decisions 4 and 14) with the Release's files served from
+# memory and the packer replaced: what it trusts, what it caches, what it runs.
+RSpec.describe RubyWasmIcInstaller::Pack do
+  around do |ex|
+    Dir.mktmpdir do |dir|
+      @dir = dir
+      @app = File.join(dir, "backend")
+      FileUtils.mkdir_p(@app)
+      File.write(File.join(@app, "app.rb"), "")
+      @base = "base module bytes"
+      @tarball = make_tarball
+      @served = {}
+      @fetched = []
+      @ran = []
+      ex.run
+    end
+  end
+
+  def make_tarball
+    src = File.join(@dir, "src", "packer-0.15.0")
+    FileUtils.mkdir_p(src)
+    File.write(File.join(src, "pack.rb"), "# the packer\n")
+    tar = File.join(@dir, "packer.tar.gz")
+    system("tar", "-czf", tar, "-C", File.dirname(src), "packer-0.15.0", exception: true)
+    File.binread(tar)
+  end
+
+  def url(name) = "https://gitlab.com/api/v4/projects/86092698/packages/generic/ruby-wasm-builder/0.15.0/#{name}"
+  def sha(bytes) = Digest::SHA256.hexdigest(bytes)
+  def base_name = "ruby-3.3-wasm32-unknown-icp-full-0.15.0.wasm"
+  def serve(name, body) = @served[url(name)] = body
+
+  def config(text = "build: full\nrelease: 0.15.0\n")
+    path = File.join(@dir, RubyWasmIcInstaller::Config::FILE)
+    File.write(path, text)
+    RubyWasmIcInstaller::Config.read(path)
+  end
+
+  def pack(cfg = config)
+    @io = StringIO.new
+    fetch = ->(u) { @fetched << u && @served[u] }
+    spawn = lambda do |*argv|
+      @ran << argv
+      argv.first == "tar" ? Open3.capture2e(*argv) : ["packed", Struct.new(:success?, :exitstatus).new(true, 0)]
+    end
+    described_class.new(config: cfg, cache: File.join(@dir, "cache"), io: @io, fetch: fetch, spawn: spawn)
+  end
+
+  def publish_sums(base: sha(@base), packer: sha(@tarball))
+    serve("#{base_name}.sha256", "#{base}  #{base_name}\n")
+    serve("packer-0.15.0.tar.gz.sha256", "#{packer}  packer-0.15.0.tar.gz\n")
+  end
+
+  let(:salt) { File.join(@dir, "deploy/rand_salt") }
+
+  before do
+    serve(base_name, @base)
+    serve("packer-0.15.0.tar.gz", @tarball)
+  end
+
+  it "checks against the Release's .sha256 files, caches, compiles the Boot Manifest and runs the packer" do
+    publish_sums
+    out = File.join(@dir, "deploy/backend.wasm")
+    pack.run(@app, out: out)
+    expect(File).to exist(File.join(@app, "boot_manifest.rb"))
+    expect(File.binread(salt).bytesize).to eq(32)
+    expect(File.stat(salt).mode & 0o777).to eq(0o600)
+    argv = @ran.last
+    expect(argv[1]).to end_with("/cache/builder/0.15.0/packer-0.15.0/pack.rb")
+    expect(argv.drop(2)).to eq(["--rand-salt-file", "rand_salt",
+                                File.join(@dir, "cache/builder/0.15.0", base_name), @app, out])
+    expect(@io.string).to include("wrote boot_manifest.rb", "wrote a salt", "packed #{out} on full 0.15.0")
+    @fetched.clear
+    first = File.binread(salt)
+    pack.run(@app, out: out)
+    expect(File.binread(salt)).to eq(first)
+    expect(@fetched).to eq([url("#{base_name}.sha256"), url("packer-0.15.0.tar.gz.sha256")])
+    expect(@io.string).to include("boot_manifest.rb is current")
+  end
+
+  it "writes the Committed interface from the packer's --did" do
+    publish_sums
+    p = pack
+    p.instance_variable_set(:@spawn, lambda { |*argv|
+      argv.first == "tar" ? Open3.capture2e(*argv) : ["service : {}\n", Struct.new(:success?, :exitstatus).new(true, 0)]
+    })
+    p.did(@app)
+    expect(File.read(File.join(@app, "ic-interface.did"))).to eq("service : {}\n")
+  end
+
+  it "falls back to the config's pins when the Release publishes no sums, and passes log_memory_limit" do
+    cfg = config("build: full\nrelease: 0.15.0\nbase_sha256: #{sha(@base)}\npacker_sha256: #{sha(@tarball)}\nlog_memory_limit: 4096\n")
+    pack(cfg).run(@app, out: File.join(@dir, "deploy/x.wasm"))
+    expect(@ran.last).to include("--log-memory-limit", "4096")
+  end
+
+  it "refuses with neither, and when the two disagree, naming both" do
+    expect { pack.fetch }.to raise_error(described_class::Refused, /publishes no #{base_name}.sha256, .* has no base_sha256/)
+    publish_sums
+    other = "0" * 64
+    expect { config("base_sha256: #{other}\n") }.to raise_error(RubyWasmIcInstaller::Error, /put it in quotes/)
+    expect { pack(config("build: full\nrelease: 0.15.0\nbase_sha256: '#{other}'\n")).fetch }
+      .to raise_error(described_class::Refused, /#{base_name}.sha256 says #{sha(@base)}, .*base_sha256 says #{other}/)
+  end
+
+  it "refuses a download whose sha256 isn't the expected one, and drops it from the cache" do
+    publish_sums(base: "1" * 64)
+    expect { pack.fetch }.to raise_error(described_class::Refused, /sha256 is #{sha(@base)}, expected 1{64}/)
+    expect(Dir.children(File.join(@dir, "cache/builder/0.15.0"))).not_to include(base_name)
+  end
+
+  it "needs build: and release:, an Application, and a file the Release has" do
+    expect { pack(config("release: 0.15.0\n")).fetch }.to raise_error(described_class::Refused, /needs build:/)
+    expect { pack(config("build: full\n")).fetch }.to raise_error(described_class::Refused, /needs release:/)
+    expect { pack.run(@dir, out: "x.wasm") }.to raise_error(RubyWasmIcInstaller::Error, /no app.rb/)
+    publish_sums
+    @served.delete(url(base_name))
+    expect { pack.fetch }.to raise_error(described_class::Refused, /not found/)
+  end
+
+  it "says when the packer fails" do
+    publish_sums
+    p = pack
+    p.instance_variable_set(:@spawn, lambda { |*argv|
+      argv.first == "tar" ? Open3.capture2e(*argv) : ["boom", Struct.new(:success?, :exitstatus).new(false, 3)]
+    })
+    expect { p.run(@app, out: File.join(@dir, "deploy/x.wasm")) }.to raise_error(RubyWasmIcInstaller::Error, /the packer failed \(exit 3\)/)
+  end
+end
