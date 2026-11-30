@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "open3"
 require "tempfile"
 
@@ -61,6 +62,17 @@ module RubyWasmIcInstaller
       raise CallError, failure(argv.drop(1).first(4).join(" ").prepend("icp "), out, err) unless status.success?
 
       out
+    end
+
+    # The installed module's sha256 as `icp canister status --json` reports
+    # it (hex, no 0x), or nil when there is none or icp can't say.
+    def module_hash
+      out, _err, status = utf8(*@spawn.call(@icp, "canister", "status", @canister, "--json", *@icp_args))
+      return nil unless status.success?
+
+      JSON.parse(out)["module_hash"]&.delete_prefix("0x")&.downcase
+    rescue JSON::ParserError
+      nil
     end
 
     private

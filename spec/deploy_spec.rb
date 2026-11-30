@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+
 # `deploy` (0.7.0, decision 15) against the canister half in memory: the
 # salt, and the order that spends the fewest upgrades.
 RSpec.describe RubyWasmIcInstaller::Deploy do
@@ -19,11 +21,38 @@ RSpec.describe RubyWasmIcInstaller::Deploy do
   end
   let(:salt) { File.join(@dir, ".ruby_wasm_ic_salt") }
 
-  def deploy(runner: @canister)
+  def deploy(runner: @canister, **opts)
     installer = RubyWasmIcInstaller::Installer.new(
       runner: runner, gem_files: RubyWasmIcInstaller::GemFiles.new(cache: File.join(@dir, "cache"), fetcher: @factory.fetcher)
     )
-    described_class.new(installer: installer, runner: runner, salt_file: salt, lockfile: lock, cycles: "2t").run
+    described_class.new(installer: installer, runner: runner, salt_file: salt, lockfile: lock, cycles: "2t", **opts).run
+  end
+
+  describe "with the packed module already installed" do
+    let(:wasm) { File.join(@dir, "deploy/backend.wasm").tap { FileUtils.mkdir_p(File.dirname(_1)) && File.write(_1, "module") } }
+
+    before { @canister.module_hash = Digest::SHA256.file(wasm).hexdigest }
+
+    it "doesn't upgrade when nothing was sent either, and verifies" do
+      deploy(packed_module: wasm)
+      expect(@canister.deploys).to eq(1)
+      report = deploy(packed_module: wasm)
+      expect(@canister.deploys).to eq(1)
+      expect(report).to include("the packed module is the one installed and nothing was sent: no upgrade")
+    end
+
+    it "upgrades when install sent something, or with force" do
+      expect(deploy(packed_module: wasm)).to include("call icp deploy --mode upgrade")
+      deploy(packed_module: wasm, force: true)
+      expect(@canister.deploys).to eq(2)
+    end
+
+    it "upgrades when the packed module differs" do
+      deploy(packed_module: wasm)
+      File.write(wasm, "another module")
+      deploy(packed_module: wasm)
+      expect(@canister.deploys).to eq(2)
+    end
   end
 
   it "writes a fresh salt, mode 0600, every time, and never prints it" do

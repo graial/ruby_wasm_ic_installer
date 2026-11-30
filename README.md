@@ -127,6 +127,9 @@ aborts unless `--yes`. If the Installer's names are already declared or
 defined outside the markers, it stops and shows where. `--check` prints the
 diffs and exits 1 if anything would change (for CI).
 
+Other tools can tell the Installer is wired in by the
+`# >>> ruby_wasm_ic_installer` line in `app.rb`.
+
 The Application needs an `ic-interface.rb` already (one with no Interface file
 is served `run` alone). Pack and deploy it again after `setup`.
 
@@ -212,7 +215,11 @@ So `boot_finished` is always called, with nil or the boot's error. With
 and `install --upgrade`: without it, nothing says whether the app loaded.
 On the canister, `require "bundler/setup"` does nothing (the setup file has
 put the gems on `$LOAD_PATH` already), so a stock `config/boot.rb` loads
-unchanged.
+unchanged. `Bundler.require` requires nothing: require your gems by name.
+
+`Gem` is there when first used (`Gem::Version`, `Gem.loaded_specs`): the
+first use loads RubyGems, once a boot, and an app that never uses it pays
+nothing.
 
 **Please avoid writing into the app files in production.** Changes will be
 overwritten during upgrades. Write to `/data` outside the Installer's paths
@@ -260,7 +267,8 @@ status_visibility: controllers      # or public: who may call `installed`
 **Nothing here raises.** What the canister half can't set up (a Drawn
 Secret format it doesn't know, a missing `stand_ins:` folder) is a
 **Manifest problem**: the boot goes on, `status` lists it, and `verify` and
-`install --upgrade` fail while there is one.
+`install --upgrade` fail while there is one. In a host test,
+`RubyWasmIcInstaller::Canister.manifest_problems` lists them.
 
 **Changing a plain value without a new module:** set a canister environment
 variable of the same name (`icp canister settings update`), then upgrade 
@@ -307,8 +315,14 @@ with `--rand-salt-file`. The salt file is `rand_salt` beside the packed
 module, created when missing; keep it out of git. `--did` writes the 
 Committed interface (`ic-interface.did`); `--fetch` fetches and checks only.
 
+Once cached, a file whose sha256 matches the Release's (saved beside it) or
+the pin (`base_sha256:`, `packer_sha256:`) is used without contacting the
+Release, so `pack` works offline.
+
 `ruby_wasm_ic_installer deploy CANISTER` writes a fresh salt, then runs 
-`install` and then `icp deploy`, then `verify`.
+`install` and then `icp deploy`, then `verify`. When the packed module is
+the one installed and nothing was sent, it skips the upgrade; `--force`
+upgrades anyway.
 
 In a Rakefile:
 

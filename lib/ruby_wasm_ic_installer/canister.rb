@@ -11,10 +11,11 @@
 # The Boot Manifest (0.7.0) comes compiled, as Ruby literals, in the
 # Application's boot_manifest.rb, which app.rb's block loads first as
 # RubyWasmIcInstaller::BOOT_MANIFEST. At every boot, before the app's own
-# lines, `boot!` carries it out: the setup file (gem paths, the Installed
-# Application), then ENV (the plain values, then the Drawn and the Provided
+# lines, `boot!` makes Gem load on first use (0.7.1), then carries the
+# manifest out: the setup file (gem paths, the Installed Application), then ENV (the plain values, then the Drawn and the Provided
 # Secrets; a name already in ENV wins and is noted as shadowed), then the
-# load path (`require "bundler/setup"` does nothing; the Stand-ins first).
+# load path (`require "bundler/setup"` does nothing but leave a Bundler whose
+# require and setup do nothing; the Stand-ins first).
 # Nothing it does for the manifest raises: a failure is a Manifest problem,
 # reported by `installed`, and the boot goes on.
 #
@@ -62,9 +63,13 @@ module RubyWasmIcInstaller
       private
 
       # `require "bundler/setup"` does nothing on the canister: every gem is
-      # already on the load path, and there is nothing to resolve.
+      # already on the load path, and there is nothing to resolve. It leaves
+      # a Bundler whose require and setup do nothing, for config/application.rb.
       def require(name)
-        return false if name == "bundler/setup" && RubyWasmIcInstaller::Canister.booted?
+        if name == "bundler/setup" && RubyWasmIcInstaller::Canister.booted?
+          RubyWasmIcInstaller::Canister.bundler_stand_in!
+          return false
+        end
 
         RubyWasmIcInstaller::Canister.record_require { super }
       end
@@ -125,6 +130,34 @@ module RubyWasmIcInstaller
       # Whether boot! has run in this Ruby (so the canister's require rules apply).
       def booted? = !!@booted
 
+      # What the canister half couldn't set up at this boot, as `installed`
+      # reports it: empty when the Boot Manifest was carried out.
+      def manifest_problems = (@problems || []).dup
+
+      # Defines Bundler, unless there is one, with `require` and `setup` that
+      # do nothing: the gems are on the load path, and an app requires them
+      # by name. `target` is where (a test passes its own).
+      def bundler_stand_in!(target = Object)
+        return if target.const_defined?(:Bundler, false)
+
+        stand_in = Module.new
+        stand_in.define_singleton_method(:require) { |*_groups| [] }
+        stand_in.define_singleton_method(:setup) { |*_groups| stand_in }
+        target.const_set(:Bundler, stand_in)
+      end
+
+      # Gem, loaded from the Shipped library the first time something names
+      # it (Rails does), so an app that never does pays nothing. `target` is
+      # where (a test passes its own).
+      def gem_on_first_use!(target = Object)
+        return if target.const_defined?(:Gem, false) || target.autoload?(:Gem)
+
+        path = $LOAD_PATH.resolve_feature_path("rubygems")&.last
+        target.autoload(:Gem, path) if path
+      rescue StandardError, ScriptError => e
+        problem("rubygems: #{describe(e)}")
+      end
+
       # The folder of the Installed Application this boot loaded, for app.rb
       # to load the app from; nil when the running generation names none.
       def application_dir = running_application && File.join(applications_dir, running_application)
@@ -141,6 +174,7 @@ module RubyWasmIcInstaller
         @shadowed = []
         @secrets_present = []
         Object.prepend(RequireRecorder) unless Object.ancestors.include?(RequireRecorder)
+        gem_on_first_use! # before the gems are on the path: the Shipped library's rubygems.rb
         load(setup_file) if File.file?(setup_file)
         @booted = true
         set_env!

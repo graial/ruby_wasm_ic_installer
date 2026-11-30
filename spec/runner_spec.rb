@@ -80,4 +80,27 @@ RSpec.describe RubyWasmIcInstaller::Runner do
                                          "icp deploy app --mode upgrade failed (icp-cli's message follows):\ncannot read rand_salt")
     end
   end
+
+  describe "module_hash" do
+    it "reads icp canister status --json's module_hash, as hex without 0x" do
+      seen = nil
+      r = described_class.new(canister: "app", icp_args: ["-e", "ic"],
+                              spawn: ->(*argv) { (seen = argv) && ['{"id":"x","module_hash":"0xABcd"}', "", ok] })
+      expect(r.module_hash).to eq("abcd")
+      expect(seen).to eq(%w[icp canister status app --json -e ic])
+    end
+
+    it "is nil when there is no module, icp fails, or it says something else" do
+      expect(described_class.new(canister: "a", spawn: ->(*) { ['{"module_hash":null}', "", ok] }).module_hash).to be_nil
+      expect(described_class.new(canister: "a", spawn: ->(*) { ["", "no", bad] }).module_hash).to be_nil
+      expect(described_class.new(canister: "a", spawn: ->(*) { ["not json", "", ok] }).module_hash).to be_nil
+    end
+  end
+
+  it "passes --cycles to a deploy that creates" do
+    seen = nil
+    r = described_class.new(canister: "app", spawn: ->(*argv) { (seen = argv) && ["", "", ok] })
+    r.deploy(mode: nil, cycles: "2t")
+    expect(seen).to eq(%w[icp deploy app --cycles 2t])
+  end
 end

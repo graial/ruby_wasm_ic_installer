@@ -69,6 +69,7 @@ RSpec.describe "the Boot Manifest on the canister" do
     boot!
     expect(ENV.key?("RWI_ODD")).to be(false)
     expect(installed[:manifest_problems]).to eq(["RWI_ODD: no such Drawn Secret format \"base58\" (known: hex64)"])
+    expect(RubyWasmIcInstaller::Canister.manifest_problems).to eq(installed[:manifest_problems])
   end
 
   describe "a Provided Secret" do
@@ -145,6 +146,35 @@ RSpec.describe "the Boot Manifest on the canister" do
     it "answers require \"bundler/setup\" with nothing, once booted" do
       boot!
       expect(require("bundler/setup")).to be(false)
+    end
+
+    it "leaves a Bundler whose require and setup do nothing, unless there is one" do
+      k = RubyWasmIcInstaller::Canister
+      target = Module.new
+      k.bundler_stand_in!(target)
+      expect(target::Bundler.require(:default, "production")).to eq([])
+      expect(target::Bundler.setup).to be(target::Bundler)
+      mine = target::Bundler
+      k.bundler_stand_in!(target)
+      expect(target::Bundler).to be(mine)
+      k.bundler_stand_in! # MRI's real Bundler stays
+      expect(Bundler.respond_to?(:root)).to be(true)
+    end
+
+    it "makes Gem load from the Shipped library on first use, unless there is one" do
+      k = RubyWasmIcInstaller::Canister
+      target = Module.new
+      # MRI has loaded rubygems.rb, and autoload? hides a loaded feature: a Shipped path stands in
+      allow($LOAD_PATH).to receive(:resolve_feature_path).with("rubygems").and_return([:rb, "/shipped/rubygems.rb"])
+      k.gem_on_first_use!(target)
+      expect(target.autoload?(:Gem)).to eq("/shipped/rubygems.rb")
+      k.gem_on_first_use!(target)
+      expect(target.autoload?(:Gem)).to eq("/shipped/rubygems.rb")
+      k.gem_on_first_use! # MRI has Gem
+      expect(Object.autoload?(:Gem)).to be_nil
+      allow($LOAD_PATH).to receive(:resolve_feature_path).and_raise(LoadError, "no rubygems")
+      k.gem_on_first_use!(Module.new)
+      expect(k.manifest_problems).to eq(["rubygems: LoadError: no rubygems"])
     end
   end
 

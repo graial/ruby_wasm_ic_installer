@@ -6,6 +6,23 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.7.1: 30 November 2026
+
+Known Releases: 0.13.0 to 0.15.0. Protocol 6, unchanged: re-run `setup` to
+vendor the new canister half, pack, and upgrade once.
+
+- **`Gem` on first use.** The canister half autoloads `Gem` from the Shipped
+  library's `rubygems.rb`, so `Gem::Version` and `Gem.loaded_specs` work.
+- **`Bundler`.** `require "bundler/setup"` defines a `Bundler` whose
+  `require` requires nothing and whose `setup` does nothing.
+- **`pack` offline.** A cached file that matches the Release's saved
+  `.sha256` or the pin is used without contacting the Release. When the
+  Release can't be reached, `pack` says which URL in one line.
+- **`deploy`** skips the upgrade when the packed module is the one installed
+  and nothing was sent; `--force` upgrades anyway.
+- `RubyWasmIcInstaller::Canister.manifest_problems` is public, for host
+  tests.
+
 ## 0.7.0: 30 November 2026
 
 Known Releases: 0.13.0 to 0.15.0. Protocol 6: `installed` adds `manifest`,

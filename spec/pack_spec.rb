@@ -79,8 +79,45 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     first = File.binread(salt)
     pack.run(@app, out: out)
     expect(File.binread(salt)).to eq(first)
-    expect(@fetched).to eq([url("#{base_name}.sha256"), url("packer-0.15.0.tar.gz.sha256")])
+    expect(@fetched).to eq([])
     expect(@io.string).to include("boot_manifest.rb is current")
+  end
+
+  describe "offline" do
+    def offline(p)
+      p.instance_variable_set(:@fetch, ->(u) { raise Socket::ResolutionError, "getaddrinfo: Name or service not known (#{u})" })
+      p
+    end
+
+    it "packs from the cache without the Release, once the files were checked, or against the pins" do
+      publish_sums
+      pack.fetch
+      expect { offline(pack).fetch }.not_to raise_error
+      FileUtils.rm(Dir[File.join(@dir, "cache/builder/0.15.0/*.sha256")])
+      pinned = config("build: full\nrelease: 0.15.0\nbase_sha256: #{sha(@base)}\npacker_sha256: #{sha(@tarball)}\n")
+      expect { offline(pack(pinned)).fetch }.not_to raise_error
+    end
+
+    it "says in one line which URL it couldn't reach, when it needs the Release" do
+      expect { offline(pack).fetch }.to raise_error(described_class::Refused) { |e|
+        expect(e.message).to start_with("could not reach #{url("#{base_name}.sha256")} (Socket::ResolutionError: getaddrinfo")
+        expect(e.message).to include("pin base_sha256: and packer_sha256:")
+        expect(e.message.lines.size).to eq(1)
+      }
+    end
+
+    it "refuses a pin that disagrees with the Release's saved .sha256, and fetches again a cached file that matches neither" do
+      publish_sums
+      pack.fetch
+      other = "0" * 64
+      expect { pack(config("build: full\nrelease: 0.15.0\nbase_sha256: '#{other}'\n")).fetch }
+        .to raise_error(described_class::Refused, /says #{sha(@base)}, .*says #{other}/)
+      File.write(File.join(@dir, "cache/builder/0.15.0", base_name), "tampered")
+      @fetched.clear
+      pack.fetch
+      expect(@fetched).to include(url(base_name))
+      expect(File.read(File.join(@dir, "cache/builder/0.15.0", base_name))).to eq(@base)
+    end
   end
 
   it "writes the Committed interface from the packer's --did" do

@@ -25,6 +25,9 @@ class InMemoryCanister
   # `protocol_five!` answers as 0.6.x's did: no Boot Manifest fields.
   attr_accessor :build, :release, :linked
 
+  # What `icp canister status` reports as the installed module's hash (hex), or nil.
+  attr_accessor :module_hash
+
   def protocol_one! = @protocol = 1
   def protocol_two! = @protocol = 2
   def protocol_three! = @protocol = 3

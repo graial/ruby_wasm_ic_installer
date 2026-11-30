@@ -15,7 +15,7 @@ module RubyWasmIcInstaller
         ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade] [icp options]
         ruby_wasm_ic_installer setup   APP_DIR  [--yes | --check]
         ruby_wasm_ic_installer pack    APP_DIR  [--out WASM | --did | --fetch]
-        ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [icp options]
+        ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [--force] [icp options]
         ruby_wasm_ic_installer secrets set    CANISTER NAME [--from-env VAR] [icp options]   (else the value on stdin)
         ruby_wasm_ic_installer secrets remove CANISTER NAME [icp options]
 
@@ -42,7 +42,8 @@ module RubyWasmIcInstaller
                their sha256s, and packs; --fetch fetches and checks only; --did writes
                the Committed interface (ic-interface.did) only
       deploy   writes a fresh salt, then installs and deploys in the order that spends
-               the fewest upgrades, then verifies
+               the fewest upgrades, then verifies; no upgrade at all when the packed
+               module is the installed one and nothing was sent (--force: deploy anyway)
       secrets  set: sends a Provided Secret the config declares, read from stdin or
                --from-env; remove: removes a kept secret (a Drawn one is drawn again).
                Either takes effect at the next boot
@@ -84,7 +85,7 @@ module RubyWasmIcInstaller
     def run(argv)
       opts = { lock: nil, icp: "icp", icp_args: [], dry_run: false, yes: false, check: false,
                upgrade: false, flags: {}, config: nil, project_root: nil, out: nil, did: false, fetch: false,
-               from_env: nil, cycles: nil,
+               from_env: nil, cycles: nil, force: false,
                cache: File.join(Dir.home, ".cache", "ruby_wasm_ic_installer"), budget: Plan::DEFAULT_BUDGET }
       args = parser(opts).parse(argv)
       return 0 if opts[:done]
@@ -142,6 +143,7 @@ module RubyWasmIcInstaller
         o.on("--fetch") { opts[:fetch] = true }
         o.on("--from-env VAR") { opts[:from_env] = _1 }
         o.on("--cycles N") { opts[:cycles] = _1 }
+        o.on("--force") { opts[:force] = true }
         o.on("-e", "--environment ENV") { opts[:icp_args] += ["-e", _1] }
         o.on("-n", "--network NETWORK") { opts[:icp_args] += ["-n", _1] }
         o.on("--identity NAME") { opts[:icp_args] += ["--identity", _1] }
@@ -219,8 +221,9 @@ module RubyWasmIcInstaller
 
     def deploy(canister, opts)
       runner = @runner || Runner.new(canister: canister, icp: opts[:icp], icp_args: opts[:icp_args])
-      Deploy.new(installer: installer(canister, opts), runner: runner, salt_file: config(opts).salt_file(opts[:out] || config(opts).packed_module),
-                 lockfile: Lockfile.read(lock(opts)), cycles: opts[:cycles]).run
+      out = opts[:out] || config(opts).packed_module
+      Deploy.new(installer: installer(canister, opts), runner: runner, salt_file: config(opts).salt_file(out),
+                 lockfile: Lockfile.read(lock(opts)), cycles: opts[:cycles], packed_module: out, force: opts[:force]).run
     end
 
     # `secrets set CANISTER NAME` / `secrets remove CANISTER NAME`.

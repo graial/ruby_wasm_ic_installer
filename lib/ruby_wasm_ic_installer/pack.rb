@@ -3,6 +3,8 @@
 require "digest"
 require "fileutils"
 require "net/http"
+require "openssl"
+require "timeout"
 require "open3"
 require "pathname"
 require "rbconfig"
@@ -52,8 +54,8 @@ module RubyWasmIcInstaller
     def fetch
       dir = File.join(@cache, "builder", release)
       FileUtils.mkdir_p(dir)
-      base = fetched(dir, base_name, expected(base_name, @config.base_sha256, "base_sha256"))
-      tarball = fetched(dir, packer_name, expected(packer_name, @config.packer_sha256, "packer_sha256"))
+      base = checked(dir, base_name, @config.base_sha256, "base_sha256")
+      tarball = checked(dir, packer_name, @config.packer_sha256, "packer_sha256")
       [base, unpacked(tarball)]
     end
 
@@ -128,16 +130,49 @@ module RubyWasmIcInstaller
 
     # The sha256 the Release publishes beside the file, if it does.
     def published(name)
-      body = @fetch.call(url("#{name}.sha256"))
-      body && body[/\A\s*(\h{64})\b/, 1]&.downcase
+      sha_of(get(url("#{name}.sha256")))
     end
 
-    def expected(name, pinned, key)
-      from_release = published(name)
-      if from_release && pinned && from_release != pinned
-        raise Refused, "#{name}: the Release's #{name}.sha256 says #{from_release}, #{Config::FILE}'s #{key} says " \
-                       "#{pinned}: nothing was packed"
+    def sha_of(body) = body && body[/\A\s*(\h{64})\b/, 1]&.downcase
+
+    # One fetch; a network failure is one line naming the URL.
+    def get(url)
+      @fetch.call(url)
+    rescue SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError => e
+      raise Refused, "could not reach #{url} (#{e.class}: #{e.message.lines.first.to_s.strip}): pin base_sha256: and " \
+                     "packer_sha256: in #{Config::FILE} to pack from the cache, or try again"
+    end
+
+    # The cached file, used without asking the Release when its sha256 is its
+    # pin, or the Release's .sha256 saved beside it when it was first checked.
+    # Otherwise fetched (only what is missing) and checked, and the Release's
+    # .sha256 saved.
+    def checked(dir, name, pinned, key)
+      path = File.join(dir, name)
+      saved = File.file?("#{path}.sha256") ? sha_of(File.read("#{path}.sha256")) : nil
+      disagree!(name, saved, pinned, key) if saved && pinned
+      if File.file?(path)
+        got = Digest::SHA256.file(path).hexdigest
+        return path if got == pinned || got == saved
+
+        File.delete(path) # matches neither: fetched again
       end
+
+      from_release = published(name)
+      path = fetched(dir, name, expected(name, from_release, pinned, key))
+      File.write("#{path}.sha256", "#{from_release}  #{name}\n") if from_release
+      path
+    end
+
+    def disagree!(name, from_release, pinned, key)
+      return if from_release == pinned
+
+      raise Refused, "#{name}: the Release's #{name}.sha256 says #{from_release}, #{Config::FILE}'s #{key} says " \
+                     "#{pinned}: nothing was packed"
+    end
+
+    def expected(name, from_release, pinned, key)
+      disagree!(name, from_release, pinned, key) if from_release && pinned
       return from_release || pinned if from_release || pinned
 
       raise Refused, "#{name}: Release #{release} publishes no #{name}.sha256, and #{Config::FILE} has no " \
@@ -148,7 +183,7 @@ module RubyWasmIcInstaller
     def fetched(dir, name, sha)
       path = File.join(dir, name)
       unless File.file?(path)
-        body = @fetch.call(url(name)) or raise Refused, "#{url(name)}: not found"
+        body = get(url(name)) or raise Refused, "#{url(name)}: not found"
         File.binwrite("#{path}.part", body)
         File.rename("#{path}.part", path)
       end
