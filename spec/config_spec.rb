@@ -61,7 +61,7 @@ RSpec.describe RubyWasmIcInstaller::Config do
   it "refuses an exclude: it cannot read" do
     expect { read("exclude: [nokogiri]\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude must be a map of gem name to reason, or a file/)
     expect { read("exclude: {nokogiri: 3}\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude: nokogiri needs a reason/)
-    expect { read("exclude: missing.yml\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude: no file at .*missing.yml/)
+    expect { read("exclude: missing.yml\n") }.to raise_error(RubyWasmIcInstaller::Error, /exclude: no file at .*missing.yml \(a source archive leaves out .*export-ignore\)/)
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, "x.yml"), "nokogiri:\n  blocks: []\n")
       path = File.join(dir, described_class::FILE)
@@ -95,6 +95,10 @@ RSpec.describe RubyWasmIcInstaller::Config do
     expect { read("build: huge\n") }.to raise_error(RubyWasmIcInstaller::Error, /build must be one of minimal, full/)
     expect { read("release: soon\n") }.to raise_error(RubyWasmIcInstaller::Error, /release must be a version/)
     expect { read("verify: roda\n") }.to raise_error(RubyWasmIcInstaller::Error, /verify must be a list/)
+    expect { read("ignore: test/**\n") }.to raise_error(RubyWasmIcInstaller::Error, /ignore must be a list of patterns/)
+    expect { read("ignore: ['']\n") }.to raise_error(RubyWasmIcInstaller::Error, /ignore must be a list/)
+    expect(read("ignore: [test/**]\n").ignore).to eq(["test/**"])
+    expect(read("").ignore).to eq([])
     expect { read("strict: yes please\n") }.to raise_error(RubyWasmIcInstaller::Error, /strict must be true or false/)
     expect { read("buid: full\n") }.to raise_error(RubyWasmIcInstaller::Error, /unknown key buid/)
     expect { read("- a\n") }.to raise_error(RubyWasmIcInstaller::Error, /must be a YAML mapping/)

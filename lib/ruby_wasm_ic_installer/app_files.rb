@@ -7,11 +7,13 @@ module RubyWasmIcInstaller
   # The Installed Application as it is sent: one folder of the icp project,
   # outside the Application's, holding what git would track and export in it
   # (ADR 0002, amended for 0.7.0: a file whose .gitattributes give it
-  # `export-ignore` stays unsent), named by a digest of its paths and contents.
+  # `export-ignore` stays unsent), less what the config's `ignore:` patterns
+  # name (0.7.2: export-ignore also strips source archives, `ignore:` doesn't),
+  # named by a digest of its paths and contents.
   class AppFiles
     # Travels as the unit "application/<digest>", where a gem's is its
     # name-version, so Plan sends it as it sends a gem.
-    Prepared = Struct.new(:digest, :files, :unexported, keyword_init: true) do
+    Prepared = Struct.new(:digest, :files, :unexported, :ignored, keyword_init: true) do
       def name_version = "application/#{digest}"
       def bytes = files.sum { _2.bytesize }
     end
@@ -22,18 +24,21 @@ module RubyWasmIcInstaller
     # subnet's node providers.
     SECRETS = [%r{\Aconfig/master\.key\z}, %r{\Aconfig/credentials/[^/]+\.key\z}].freeze
 
-    def initialize(folder)
+    # `ignore` is git pathspec globs, relative to the folder.
+    def initialize(folder, ignore: [])
       @folder = File.expand_path(folder)
+      @ignore = ignore
     end
 
     def prepare
       check_folder!
-      sent, unexported = listed.partition { |rel| !export_ignored.include?(rel) }
+      kept, ignored = listed.partition { |rel| !ignored_listed.include?(rel) }
+      sent, unexported = kept.partition { |rel| !export_ignored.include?(rel) }
       secrets!(sent)
       files = sent.to_h { |rel| [rel, read(rel)] }
       raise Refused, "nothing in #{@folder} that git would track and export" if files.empty?
 
-      Prepared.new(digest: digest(files), files: files, unexported: unexported)
+      Prepared.new(digest: digest(files), files: files, unexported: unexported, ignored: ignored)
     end
 
     private
@@ -76,6 +81,19 @@ module RubyWasmIcInstaller
       @listed = out.split("\0").uniq.sort.select { File.exist?(File.join(@folder, _1)) || File.symlink?(File.join(@folder, _1)) }
     end
 
+    # The listed files the `ignore:` patterns name.
+    def ignored_listed
+      return [] if @ignore.empty?
+
+      @ignored_listed ||= begin
+        out, status = Open3.capture2e("git", "-C", @folder, "ls-files", "-z", "--cached", "--others",
+                                      "--exclude-standard", "--", *@ignore.map { ":(glob)#{_1}" })
+        raise Refused, "git ls-files failed in #{@folder} on ignore:\n#{out}" unless status.success?
+
+        out.split("\0")
+      end
+    end
+
     # Rails' keys are never sent with the Installed Application, even when
     # git tracks them; a Provided Secret sends the master key on purpose.
     def secrets!(rels)
@@ -83,7 +101,7 @@ module RubyWasmIcInstaller
       return if secrets.empty?
 
       raise Refused, "#{secrets.join(', ')} in #{@folder}: Rails' keys are never sent with the Installed Application, " \
-                     "even when git tracks them. Mark them export-ignore in .gitattributes (better: untrack them), and " \
+                     "even when git tracks them. List them in ignore: (better: untrack them), and " \
                      "send the master key as a Provided Secret: `ruby_wasm_ic_installer secrets set CANISTER " \
                      "RAILS_MASTER_KEY < config/master.key`"
     end

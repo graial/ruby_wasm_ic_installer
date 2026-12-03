@@ -172,22 +172,23 @@ my_project/
 - **It sits beside the Application, not inside it,** because the packer packs
   the Application's folder whole. A folder holding `app.rb`, or inside a
   folder that does, is refused.
-- **What is sent is what git tracks and exports** (`git ls-files --cached
-  --others --exclude-standard`, less what `.gitattributes` marks
-  `export-ignore`): tracked files, and new ones `.gitignore` doesn't
-  exclude, but not host-only ones you mark, as `git archive` leaves them out:
+- **What is sent is what git tracks** (`git ls-files --cached --others
+  --exclude-standard`): tracked files, and new ones `.gitignore` doesn't
+  exclude, less the host-only ones you list in `ignore:`, as git pathspec
+  globs relative to `application:`:
 
-  ```
-  # rails/.gitattributes
-  test/** export-ignore
-  excluded_gems.yml export-ignore
+  ```yaml
+  application: rails
+  ignore: [test, storage/**]
   ```
 
-  (`test/**`, not `test/`: in `.gitattributes` a folder's pattern doesn't
-  cover the files in it.) `config/master.key` and `config/credentials/*.key`
-  are refused if they would be sent, even when git tracks them: send the
-  master key as a [Provided Secret](#secrets) instead. `install --dry-run`
-  lists every file it would send, and each it leaves unsent.
+  A file `.gitattributes` marks `export-ignore` isn't sent either, but
+  `export-ignore` also leaves it out of the repository's source archives
+  (GitHub's and GitLab's downloads), so prefer `ignore:`, and never mark the
+  `exclude:` file. `config/master.key` and `config/credentials/*.key` are
+  refused if they would be sent, even when git tracks them: send the master
+  key as a [Provided Secret](#secrets) instead. `install --dry-run` lists
+  every file it would send, and each it leaves unsent.
 - **`.rb` files get the same magic-comment check as gems;** everything else
   is sent as bytes. A single file must fit in one call.
 
@@ -319,6 +320,12 @@ Committed interface (`ic-interface.did`); `--fetch` fetches and checks only.
 Once cached, a file whose sha256 matches the Release's (saved beside it) or
 the pin (`base_sha256:`, `packer_sha256:`) is used without contacting the
 Release, so `pack` works offline.
+
+The first time `pack` checks a file, it writes its sha256 into the config as
+`base_sha256:` or `packer_sha256:`, marked `# full 0.15.0, pinned by pack`.
+Commit them: a Release whose files later change is then refused. When you
+change `build:` or `release:`, `pack` replaces its own pins; it never
+changes one you wrote.
 
 `ruby_wasm_ic_installer deploy CANISTER` writes a fresh salt, then runs 
 `install` and then `icp deploy`, then `verify`. When the packed module is

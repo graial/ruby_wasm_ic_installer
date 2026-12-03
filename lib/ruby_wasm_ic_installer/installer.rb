@@ -41,7 +41,7 @@ module RubyWasmIcInstaller
     def initialize(runner:, gem_files:, budget: Plan::DEFAULT_BUDGET, config: Config.empty, flags: {}, app_files: nil)
       @runner = runner
       @gem_files = gem_files
-      @app_files = app_files || (config.application && AppFiles.new(config.application))
+      @app_files = app_files || (config.application && AppFiles.new(config.application, ignore: config.ignore))
       @budget = budget
       @config = config
       @flags = flags
@@ -92,6 +92,7 @@ module RubyWasmIcInstaller
         report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
         if dry_run && unit.equal?(app)
           report.concat(unit.files.keys.map { "  would send #{_1}" })
+          report.concat(unit.ignored.map { "  skip #{_1} (ignore:)" })
           report.concat(unit.unexported.map { "  skip #{_1} (export-ignore)" })
         end
       end

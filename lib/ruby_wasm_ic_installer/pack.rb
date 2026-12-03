@@ -26,9 +26,16 @@ module RubyWasmIcInstaller
   # The packer's own rules apply: it writes OUT.did and canister.yaml beside
   # OUT.wasm, so each Application packs into a folder of its own, and the
   # salt file must lie inside that folder (--rand-salt-file): it is
-  # <that folder>/rand_salt. `pack` creates it when it is missing (32 random
-  # bytes, mode 0600), since every icp command fails while it is; `deploy`
-  # writes a fresh one.
+  # <that folder>/rand_salt. `pack` creates it when it is missing (64 hex
+  # characters, mode 0600), since every icp command fails while it is, and
+  # replaces one icp-cli can't read; `deploy` writes a fresh one.
+  #
+  # Pins: a sums file from the Release guards against a corrupt download, not
+  # a replaced Release. So once a file is checked, `pack` writes its sha256
+  # into the config as base_sha256:/packer_sha256: when the key is absent,
+  # marked "# <build> <release>, pinned by pack", and a later Release file that
+  # disagrees is refused. A pin it marked for another Build or Release is
+  # replaced; a pin written by hand is never touched.
   class Pack
     RELEASES_URL = "https://gitlab.com/api/v4/projects/86092698/packages/generic/ruby-wasm-builder/%<release>s/"
 
@@ -53,8 +60,10 @@ module RubyWasmIcInstaller
     def fetch
       dir = File.join(@cache, "builder", release)
       FileUtils.mkdir_p(dir)
-      base = checked(dir, base_name, @config.base_sha256, "base_sha256")
-      tarball = checked(dir, packer_name, @config.packer_sha256, "packer_sha256")
+      base = checked(dir, base_name, pin("base_sha256", "#{build} #{release}"), "base_sha256")
+      tarball = checked(dir, packer_name, pin("packer_sha256", release), "packer_sha256")
+      pin!("base_sha256", "#{build} #{release}", base)
+      pin!("packer_sha256", release, tarball)
       [base, unpacked(tarball)]
     end
 
@@ -167,11 +176,42 @@ module RubyWasmIcInstaller
       path
     end
 
+    PINNED_BY = /#\s*(.+?), pinned by pack\s*\z/
+
+    def config_line(key)
+      path = @config.path
+      path && File.file?(path) ? File.readlines(path).find { _1.start_with?("#{key}:") } : nil
+    end
+
+    # The config's pin, unless pack wrote it for another Build or Release.
+    def pin(key, label)
+      marked = config_line(key)&.match(PINNED_BY)
+      marked && marked[1] != label ? nil : @config.public_send(key)
+    end
+
+    # Writes the checked file's sha256 as the pin when there is none (or a
+    # stale one of pack's).
+    def pin!(key, label, file)
+      return if pin(key, label) || !@config.path || !File.file?(@config.path)
+
+      line = "#{key}: '#{Digest::SHA256.file(file).hexdigest}' # #{label}, pinned by pack\n"
+      lines = File.readlines(@config.path)
+      at = lines.index { _1.start_with?("#{key}:") }
+      if at
+        lines[at] = line
+      else
+        lines[-1] = "#{lines[-1]}\n" unless lines.empty? || lines[-1].end_with?("\n")
+        lines << line
+      end
+      File.write(@config.path, lines.join)
+      @io.puts("pinned #{key} for #{label} in #{File.basename(@config.path)} (commit it)")
+    end
+
     def disagree!(name, from_release, pinned, key)
       return if from_release == pinned
 
       raise Refused, "#{name}: the Release's #{name}.sha256 says #{from_release}, #{Config::FILE}'s #{key} says " \
-                     "#{pinned}: nothing was packed"
+                     "#{pinned}: nothing was packed (if you changed build: or release:, remove #{key}:)"
     end
 
     def expected(name, from_release, pinned, key)

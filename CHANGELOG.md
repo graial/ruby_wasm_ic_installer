@@ -6,6 +6,20 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.7.3: 4 December 2026
+
+Known Releases: 0.13.0 to 0.15.0. Protocol 6, unchanged.
+
+- **`ignore:`** lists files of the Installed Application that `install`
+  doesn't send (git pathspec globs, relative to `application:`), without
+  `export-ignore`, which also strips them from source archives.
+  `export-ignore` still works.
+- **`pack` pins what it checked.** On first fetch it writes the files'
+  sha256 into the config as `base_sha256:` and `packer_sha256:` when they're
+  absent, so the pin is committed with the project and a Release that later
+  disagrees is refused. Its own pins are replaced when `build:` or
+  `release:` changes; hand-written ones are never touched.
+
 ## 0.7.2: 4 December 2026
 
 Known Releases: 0.13.0 to 0.15.0. Protocol 6, unchanged.

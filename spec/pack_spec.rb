@@ -97,6 +97,52 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     expect(File.read(salt)).to eq("#{"ab" * 32}\n")
   end
 
+  describe "pins" do
+    let(:config_file) { File.join(@dir, RubyWasmIcInstaller::Config::FILE) }
+    let(:cache) { File.join(@dir, "cache/builder/0.15.0") }
+
+    it "writes the checked sums into the config on first fetch, keeping the rest, and refuses a replaced Release" do
+      publish_sums
+      pack(config("# my project\nbuild: full\nrelease: 0.15.0 # pinned here")).fetch
+      expect(File.read(config_file)).to eq(<<~YAML)
+        # my project
+        build: full
+        release: 0.15.0 # pinned here
+        base_sha256: '#{sha(@base)}' # full 0.15.0, pinned by pack
+        packer_sha256: '#{sha(@tarball)}' # 0.15.0, pinned by pack
+      YAML
+      expect(@io.string).to include("pinned base_sha256 for full 0.15.0", "(commit it)")
+      written = File.read(config_file)
+      pack(RubyWasmIcInstaller::Config.read(config_file)).fetch
+      expect(File.read(config_file)).to eq(written)
+      expect(@io.string).not_to include("pinned")
+
+      FileUtils.rm_rf(cache) # a fresh machine, and the Release replaced
+      @base = "replaced base module"
+      serve(base_name, @base)
+      publish_sums
+      expect { pack(RubyWasmIcInstaller::Config.read(config_file)).fetch }
+        .to raise_error(described_class::Refused, /says #{sha(@base)}, .*base_sha256 says .*remove base_sha256:/)
+    end
+
+    it "replaces its own pin for another Build or Release, never a hand-written one" do
+      publish_sums
+      pack(config("build: full\nrelease: 0.15.0\nbase_sha256: '#{"1" * 64}' # minimal 0.15.0, pinned by pack\n")).fetch
+      expect(File.read(config_file)).to include("base_sha256: '#{sha(@base)}' # full 0.15.0, pinned by pack\n")
+      expect { pack(config("build: full\nrelease: 0.15.0\nbase_sha256: '#{"1" * 64}'\n")).fetch }
+        .to raise_error(described_class::Refused, /base_sha256 says 1{64}/)
+      expect(File.read(config_file)).to include("base_sha256: '#{"1" * 64}'\n")
+    end
+
+    it "writes no config when there is none" do
+      publish_sums
+      pack(RubyWasmIcInstaller::Config.new({ "build" => "full", "release" => "0.15.0" }, path: nil)).fetch
+      pack(RubyWasmIcInstaller::Config.new({ "build" => "full", "release" => "0.15.0" }, path: config_file)).fetch
+      expect(File).not_to exist(config_file)
+      expect(@io.string).not_to include("pinned")
+    end
+  end
+
   describe "offline" do
     def offline(p)
       p.instance_variable_set(:@fetch, ->(u) { raise Socket::ResolutionError, "getaddrinfo: Name or service not known (#{u})" })

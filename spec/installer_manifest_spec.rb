@@ -138,5 +138,8 @@ RSpec.describe RubyWasmIcInstaller::Installer, "and the Boot Manifest" do
     File.write(path, "application: rails\n")
     report = installer(RubyWasmIcInstaller::Config.read(path)).install(lock, dry_run: true)
     expect(report).to include("  would send config.ru", "  skip test/x_test.rb (export-ignore)")
+    File.write(path, "application: rails\nignore: [test]\n")
+    report = installer(RubyWasmIcInstaller::Config.read(path)).install(lock, dry_run: true)
+    expect(report).to include("  would send config.ru", "  skip test/x_test.rb (ignore:)")
   end
 end

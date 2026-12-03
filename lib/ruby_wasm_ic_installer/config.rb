@@ -11,6 +11,7 @@ module RubyWasmIcInstaller
   #   verify: [roda]       # require names `verify` checks on the canister
   #   strict: true         # refuse, not warn, on a linked version or an assumed target
   #   application: rails   # the Installed Application: one folder, sent whole
+  #   ignore: [test/**]    # tracked there but not sent (git pathspec globs, relative to it)
   #   keep: 3              # prune keeps what the last 3 generations that ran name
   #   exclude:             # Excluded Gems: neither sent nor refused, with a reason
   #     nokogiri: HTML parsing isn't used on the canister
@@ -32,7 +33,7 @@ module RubyWasmIcInstaller
   # Beside it, compiled with it:
   #   status_visibility: controllers   # or public: who may call `installed`
   # For `pack`:
-  #   base_sha256: '<hex>' # the Base Module's, when the Release publishes no .sha256 (quote it)
+  #   base_sha256: '<hex>' # the Base Module's (quote it); pack writes it on first fetch
   #   packer_sha256: <hex> # the packer tarball's, likewise
   #   log_memory_limit: 256kib # passed to the packer, if set (it defaults to 64 KiB)
   # For `pack` and `deploy`:
@@ -45,7 +46,7 @@ module RubyWasmIcInstaller
   class Config
     FILE = ".ruby_wasm_ic_installer.yml"
     BUILDS = %w[minimal full].freeze
-    KEYS = %w[build release verify strict application keep exclude env secrets stand_ins server data
+    KEYS = %w[build release verify strict application ignore keep exclude env secrets stand_ins server data
               status_visibility base_sha256 packer_sha256 log_memory_limit packed_module].freeze
     SALT_FILE = "rand_salt"
     # The Installer's own paths under /data, which no Data path may be or lie in.
@@ -55,7 +56,7 @@ module RubyWasmIcInstaller
     NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
     KEEP = 3
 
-    attr_reader :build, :release, :verify, :strict, :application, :keep, :exclude, :path,
+    attr_reader :build, :release, :verify, :strict, :application, :ignore, :keep, :exclude, :path,
                 :env, :secrets, :stand_ins, :server, :data, :status_visibility, :base_sha256, :packer_sha256,
                 :log_memory_limit, :packed_module
 
@@ -85,6 +86,7 @@ module RubyWasmIcInstaller
       @verify = check_verify(data["verify"])
       @strict = check_strict(data["strict"])
       @application = check_application(data["application"])
+      @ignore = check_ignore(data["ignore"])
       @keep = check_keep(data["keep"])
       @exclude = check_exclude(data["exclude"])
       @env = check_env(data["env"])
@@ -127,6 +129,13 @@ module RubyWasmIcInstaller
       raise Error, "#{@path}: verify must be a list of require names"
     end
 
+    def check_ignore(value)
+      return [] if value.nil?
+      return value if value.is_a?(Array) && value.all? { _1.is_a?(String) && !_1.empty? }
+
+      raise Error, "#{@path}: ignore must be a list of patterns, relative to application:, such as test/**"
+    end
+
     # The folder, absolute, from a path relative to this file's folder.
     def check_application(value)
       return nil if value.nil?
@@ -154,7 +163,10 @@ module RubyWasmIcInstaller
     end
 
     def exclude_file(file)
-      raise Error, "#{@path}: exclude: no file at #{file}" unless File.file?(file)
+      unless File.file?(file)
+        raise Error, "#{@path}: exclude: no file at #{file} (a source archive leaves out what .gitattributes " \
+                     "marks export-ignore)"
+      end
 
       data = YAML.safe_load_file(file) || {}
       raise Error, "#{file} must be a YAML mapping of gem names" unless data.is_a?(Hash)

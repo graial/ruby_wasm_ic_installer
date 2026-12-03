@@ -104,6 +104,26 @@ RSpec.describe RubyWasmIcInstaller::AppFiles do
     expect(app.unexported).to eq(["excluded_gems.yml", "test/models/book_test.rb"])
   end
 
+  it "leaves unsent what ignore: names, as git pathspec globs, and says so apart from export-ignore" do
+    write("rails/.gitattributes", "excluded_gems.yml export-ignore\n")
+    write("rails/test/models/book_test.rb", "# frozen_string_literal: true\n")
+    write("rails/storage/.keep", "")
+    write("rails/lib/notes.md", "")
+    write("rails/excluded_gems.yml", "nokogiri:\n  why: no\n")
+    git("-C", @project, "add", ".")
+    app = described_class.new(@rails, ignore: ["test", "storage/**", "*.md"]).prepare
+    expect(app.ignored).to eq(["storage/.keep", "test/models/book_test.rb"]) # *.md: the top folder only
+    expect(app.unexported).to eq(["excluded_gems.yml"])
+    expect(app.files.keys).to include("lib/notes.md", "config.ru")
+    expect(described_class.new(@rails, ignore: ["test/**", "excluded_gems.yml"]).prepare.unexported).to eq([])
+  end
+
+  it "doesn't refuse Rails' keys that ignore: or export-ignore leave unsent" do
+    write("rails/config/master.key", "secret")
+    git("-C", @project, "add", "-f", "rails/config/master.key")
+    expect(described_class.new(@rails, ignore: ["config/master.key"]).prepare.ignored).to eq(["config/master.key"])
+  end
+
   it "doesn't refuse Rails' keys that export-ignore leaves unsent" do
     write("rails/.gitattributes", "config/master.key export-ignore\n")
     write("rails/config/master.key", "secret")
