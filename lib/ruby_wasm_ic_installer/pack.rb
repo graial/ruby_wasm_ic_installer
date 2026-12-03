@@ -8,7 +8,6 @@ require "timeout"
 require "open3"
 require "pathname"
 require "rbconfig"
-require "securerandom"
 require "uri"
 
 module RubyWasmIcInstaller
@@ -110,11 +109,15 @@ module RubyWasmIcInstaller
 
     # The salt file, created when missing; never overwritten here.
     def salt!(path)
-      return path if File.file?(path)
+      if File.file?(path)
+        return path if Salt.valid?(path)
 
-      FileUtils.mkdir_p(File.dirname(path))
-      File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { _1.write(SecureRandom.random_bytes(32)) }
-      @io.puts("wrote a salt to #{path} (keep it out of version control)")
+        Salt.write(path)
+        @io.puts("replaced the salt in #{path}: it wasn't 64 hex characters, which icp-cli needs")
+      else
+        Salt.write(path)
+        @io.puts("wrote a salt to #{path} (keep it out of version control)")
+      end
       path
     end
 

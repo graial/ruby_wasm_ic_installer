@@ -312,7 +312,8 @@ packed_module: deploy/backend.wasm  # in a folder of its own: the packer writes 
 `ruby_wasm_ic_installer pack APP_DIR` compiles the Boot Manifest, fetches
 that Release's Base Module and packer into the cache, and runs the packer 
 with `--rand-salt-file`. The salt file is `rand_salt` beside the packed 
-module, created when missing; keep it out of git. `--did` writes the 
+module, 64 hex characters, created when missing (and replaced when icp-cli
+couldn't read it); keep it out of git. `--did` writes the 
 Committed interface (`ic-interface.did`); `--fetch` fetches and checks only.
 
 Once cached, a file whose sha256 matches the Release's (saved beside it) or

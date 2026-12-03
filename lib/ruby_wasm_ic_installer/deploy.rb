@@ -2,15 +2,14 @@
 
 require "digest"
 require "fileutils"
-require "securerandom"
 
 module RubyWasmIcInstaller
   # `ruby_wasm_ic_installer deploy CANISTER` (decision 15): one command for
   # what each quickstart's Rakefile did by hand, in the order that spends the
   # fewest upgrades.
   #
-  # First, always, a fresh salt file (32 bytes from SecureRandom, mode 0600,
-  # never printed), before any icp command: icp-cli fails on every command
+  # First, always, a fresh salt file (64 hex characters, mode 0600, never
+  # printed), before any icp command: icp-cli fails on every command
   # while a `{ path: }` variable's file is absent. Then, from what `installed`
   # says:
   # - a canister whose Canister half speaks this protocol: `install` first,
@@ -24,8 +23,6 @@ module RubyWasmIcInstaller
   #   `icp deploy`, then `install`, then `install --upgrade` if something is
   #   pending, else `verify`.
   class Deploy
-    SALT_BYTES = 32
-
     def initialize(installer:, runner:, salt_file:, lockfile:, cycles: nil, packed_module: nil, force: false)
       @packed_module = packed_module
       @force = force
@@ -79,9 +76,7 @@ module RubyWasmIcInstaller
     end
 
     def write_salt
-      FileUtils.mkdir_p(File.dirname(@salt_file))
-      File.open(@salt_file, File::WRONLY | File::CREAT | File::TRUNC, 0o600) { _1.write(SecureRandom.random_bytes(SALT_BYTES)) }
-      File.chmod(0o600, @salt_file)
+      Salt.write(@salt_file)
       "wrote a fresh salt to #{@salt_file}"
     end
   end

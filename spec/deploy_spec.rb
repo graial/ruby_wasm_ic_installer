@@ -58,11 +58,11 @@ RSpec.describe RubyWasmIcInstaller::Deploy do
   it "writes a fresh salt, mode 0600, every time, and never prints it" do
     report = deploy
     first = File.binread(salt)
-    expect(first.bytesize).to eq(32)
+    expect(first).to match(/\A\h{64}\z/)
     expect(File.stat(salt).mode & 0o777).to eq(0o600)
     deploy
     expect(File.binread(salt)).not_to eq(first)
-    expect(report.join("\n")).not_to include(first.unpack1("H*"))
+    expect(report.join("\n")).not_to include(first)
   end
 
   it "installs first and upgrades once on a canister that speaks this protocol" do

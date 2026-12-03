@@ -6,6 +6,15 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.7.2: 4 December 2026
+
+Known Releases: 0.13.0 to 0.15.0. Protocol 6, unchanged.
+
+- **The salt is text.** `pack` and `deploy` wrote the salt as 32 raw bytes,
+  which icp-cli can't read, so every `icp` command in the project failed.
+  They now write 64 hex characters, and `pack` replaces a salt that isn't,
+  saying so. `deploy` writes a fresh one every time, so it heals too.
+
 ## 0.7.1: 30 November 2026
 
 Known Releases: 0.13.0 to 0.15.0. Protocol 6, unchanged: re-run `setup` to

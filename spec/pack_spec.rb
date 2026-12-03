@@ -68,7 +68,8 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     out = File.join(@dir, "deploy/backend.wasm")
     pack.run(@app, out: out)
     expect(File).to exist(File.join(@app, "boot_manifest.rb"))
-    expect(File.binread(salt).bytesize).to eq(32)
+    expect(File.binread(salt)).to match(/\A\h{64}\z/)
+    expect(File.binread(salt).force_encoding("UTF-8")).to be_valid_encoding
     expect(File.stat(salt).mode & 0o777).to eq(0o600)
     argv = @ran.last
     expect(argv[1]).to end_with("/cache/builder/0.15.0/packer-0.15.0/pack.rb")
@@ -81,6 +82,19 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     expect(File.binread(salt)).to eq(first)
     expect(@fetched).to eq([])
     expect(@io.string).to include("boot_manifest.rb is current")
+  end
+
+  it "replaces a salt icp-cli can't read, such as 0.7.1's raw bytes, and says so" do
+    publish_sums
+    out = File.join(@dir, "deploy/backend.wasm")
+    FileUtils.mkdir_p(File.dirname(salt))
+    File.binwrite(salt, "\xff\xfe".b * 16)
+    pack.run(@app, out: out)
+    expect(File.binread(salt)).to match(/\A\h{64}\z/)
+    expect(@io.string).to include("replaced the salt in #{salt}: it wasn't 64 hex characters")
+    File.write(salt, "#{"ab" * 32}\n") # a hand-written one, with its newline, is kept
+    pack.run(@app, out: out)
+    expect(File.read(salt)).to eq("#{"ab" * 32}\n")
   end
 
   describe "offline" do
