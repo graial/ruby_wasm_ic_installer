@@ -23,8 +23,10 @@ module RubyWasmIcInstaller
   #   `icp deploy`, then `install`, then `install --upgrade` if something is
   #   pending, else `verify`.
   class Deploy
-    def initialize(installer:, runner:, salt_file:, lockfile:, cycles: nil, packed_module: nil, force: false)
+    def initialize(installer:, runner:, salt_file:, lockfile:, cycles: nil, packed_module: nil, force: false,
+                   allow_breaking: false)
       @packed_module = packed_module
+      @breaking = Breaking.new(runner: runner, allow: allow_breaking, did: packed_module&.sub(/\.wasm\z/, ".did"))
       @force = force
       @installer = installer
       @runner = runner
@@ -50,13 +52,13 @@ module RubyWasmIcInstaller
           report << "the packed module is the one installed and nothing was sent: no upgrade"
         else
           report << "call icp deploy --mode upgrade"
-          @runner.deploy
+          @breaking.deploy(report)
         end
         report.concat(@installer.verify)
       else
         report << "the canister half is protocol #{protocol}: deploy, then install" if protocol
         report << "call icp deploy#{protocol ? ' --mode upgrade' : ''}"
-        @runner.deploy(mode: protocol ? "upgrade" : nil, cycles: protocol ? nil : @cycles)
+        @breaking.deploy(report, mode: protocol ? "upgrade" : nil, cycles: protocol ? nil : @cycles)
         lines = @installer.install(@lockfile)
         report.concat(lines)
         report.concat(pending?(lines) ? @installer.install(@lockfile, upgrade: true) : @installer.verify)

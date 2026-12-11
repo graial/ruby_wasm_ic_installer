@@ -273,7 +273,11 @@ Secret format it doesn't know, a missing `stand_ins:` folder) is a
 
 **Changing a plain value without a new module:** set a canister environment
 variable of the same name (`icp canister settings update`), then upgrade 
-the same module. But `icp deploy` resets a canister's environment variables
+the same module. From ruby_wasm_builder 0.16.0 the module itself puts every
+canister environment variable in `ENV` at every boot, before `app.rb` loads
+(but never `RAND_SALT` or the Fiber stack sizes, which are the builder's
+own), so when one names the same variable as `env:` or `secrets:`, the
+canister environment variable wins and `status` shows the name as shadowed. But `icp deploy` resets a canister's environment variables
 to what the project's config lists, so a variable set by hand lasts only
 until the next `icp deploy` unless it is also in the config.
 
@@ -289,6 +293,17 @@ ruby_wasm_ic_installer secrets set my_app RAILS_MASTER_KEY < rails/config/master
 ruby_wasm_ic_installer secrets set my_app STRIPE_KEY --from-env STRIPE_KEY   # e.g. in CI
 ruby_wasm_ic_installer secrets remove my_app STRIPE_KEY
 ```
+
+**Where a Drawn Secret's randomness comes from.** It is drawn during a boot,
+where ruby_wasm_builder always allows a draw. On builder 0.16.0 a boot draws
+from the canister's Carried entropy, folded with the salt (`rand_salt`, which
+`pack` and `deploy` write) and the boot's time; the IC's own `raw_rand`
+arrives a few rounds after each boot and is folded in from then on. So a
+Drawn Secret drawn at the first install is as unguessable as the salt file is
+private: keep `rand_salt` out of git, as `pack` says. To have one drawn from
+entropy that includes `raw_rand`, rotate it once the canister has been
+seeded: `icp canister call CANISTER __ruby_wasm_seeded '()'` answers `true`,
+then `secrets remove` and upgrade.
 
 It is read from stdin or a host environment variable, never from a file of
 the Installer's, and only a name the config declares `provided` is accepted.
@@ -306,7 +321,7 @@ no better, and `icp canister status` prints its value.
 
 ```yaml
 build: full
-release: 0.15.0                     # the only pin of the Build and Release
+release: 0.16.0                     # the only pin of the Build and Release
 packed_module: deploy/backend.wasm  # in a folder of its own: the packer writes canister.yaml there
 ```
 
@@ -319,10 +334,13 @@ Committed interface (`ic-interface.did`); `--fetch` fetches and checks only.
 
 Once cached, a file whose sha256 matches the Release's (saved beside it) or
 the pin (`base_sha256:`, `packer_sha256:`) is used without contacting the
-Release, so `pack` works offline.
+Release, so `pack` works offline. A cached file with neither (one 0.7.0
+fetched, or one copied in by hand) is kept and checked against the Release's
+`.sha256`, which is then saved beside it; it is fetched again only when the
+two disagree, and stays in the cache when the Release can't be reached.
 
 The first time `pack` checks a file, it writes its sha256 into the config as
-`base_sha256:` or `packer_sha256:`, marked `# full 0.15.0, pinned by pack`.
+`base_sha256:` or `packer_sha256:`, marked `# full 0.16.0, pinned by pack`.
 Commit them: a Release whose files later change is then refused. When you
 change `build:` or `release:`, `pack` replaces its own pins; it never
 changes one you wrote.
@@ -391,9 +409,9 @@ one; the Installer keeps no state of its own, so a move from one Build or
 Release to another shows as a **transition** line until the canister has been
 upgraded.
 
-**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.15.0,
+**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.16.0,
 which `status` shows. A target Release before 0.13.0 is an error. One newer
-than 0.15.0 installs with a `warning:` that this gem's tables may be out of
+than 0.16.0 installs with a `warning:` that this gem's tables may be out of
 date, which `--strict` turns into a refusal. The Installer's own version
 number says nothing about which Releases it knows.
 
@@ -511,18 +529,39 @@ verifies, exiting 1 if anything failed to load. A CI job can filter on
 `Gemfile*` and pass `--upgrade` only then. `icp deploy` builds and installs
 the project's module as well, so the new module lands in the same step.
 
+**An upgrade that breaks the interface.** `icp deploy --mode upgrade` checks
+the new module's Candid interface against the installed one and stops at a
+breaking change (a method removed, or a type that no longer fits) unless
+given `--yes`. `install --upgrade`, `rollback --upgrade` and `deploy` never
+pass `--yes` on their own: they stop with nothing upgraded, print what
+icp-cli's check named and, when they can read both interfaces (the installed
+`candid:service` and the `.did` beside `packed_module:`), every method the
+installed one has that the packed one lacks, since icp-cli names only the
+first. If the break is meant, run the same command again with
+`--allow-breaking`: it prints the same lines, then runs `icp deploy` again
+with `--yes`, for that upgrade only. The Rake tasks don't pass it, so a
+breaking upgrade is always a choice made on the command line.
+
+**Stopping first.** From ruby_wasm_builder 0.16.0 a canister refuses an
+upgrade while a handler that awaits another canister is parked, and `icp
+deploy` stops the canister before it upgrades it, so the upgrade waits for
+those handlers (at most a call's bounded wait, 300 s by default). Every
+upgrade the Installer makes goes through `icp deploy`. Until the IC's
+`raw_rand` reseeds the canister, a few rounds after the boot, `SecureRandom`
+refuses in updates as well as queries.
+
 ## Commands
 
 ```
-ruby_wasm_ic_installer install CANISTER [--lock Gemfile.lock] [--dry-run] [--upgrade] [icp options]
+ruby_wasm_ic_installer install CANISTER [--lock Gemfile.lock] [--dry-run] [--upgrade [--allow-breaking]] [icp options]
 ruby_wasm_ic_installer status  CANISTER [icp options]
 ruby_wasm_ic_installer verify  CANISTER [icp options]
 ruby_wasm_ic_installer verify-init [--lock Gemfile.lock] [--yes]
 ruby_wasm_ic_installer prune   CANISTER [--dry-run] [icp options]
-ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade] [icp options]
+ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade [--allow-breaking]] [icp options]
 ruby_wasm_ic_installer setup   APP_DIR  [--yes | --check]
 ruby_wasm_ic_installer pack    APP_DIR  [--out WASM | --did | --fetch]
-ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [icp options]
+ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [--force] [--allow-breaking] [icp options]
 ruby_wasm_ic_installer secrets set    CANISTER NAME [--from-env VAR] [icp options]
 ruby_wasm_ic_installer secrets remove CANISTER NAME [icp options]
 ```

@@ -6,6 +6,29 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.7.4: 11 December 2026
+
+Known Releases: 0.13.0 to 0.16.0. Protocol 6, unchanged.
+
+- **ruby_wasm_builder 0.16.0 is a Known Release.** Its `full` links the same
+  26 extensions from the same Release Bundle (Ruby 3.3.3, Prism 0.19.0), so
+  the tables are unchanged. The README says where a Drawn Secret's
+  randomness comes from on 0.16.0 and how to rotate one once `raw_rand` has
+  reseeded the canister, that a canister environment variable now always
+  reaches `ENV` and wins over `env:`, and that an upgrade waits for parked
+  handlers.
+- **`--allow-breaking`** (`deploy`, and `install` or `rollback` with
+  `--upgrade`): `icp deploy`'s Candid check refuses a breaking upgrade unless
+  given `--yes`. Without the flag the Installer now stops there, printing
+  the method the check named and every method the installed interface has
+  that the packed `.did` lacks. With it, it prints the same and deploys
+  again with `--yes`, for that upgrade only.
+- **`pack` keeps a cached file it has no sum for.** A cached Base Module or
+  packer with no pin and no saved `.sha256` (a cache 0.7.0 filled, or one
+  filled by hand) was deleted before the Release was asked, so an offline
+  `pack` lost it. It is now checked against the Release's `.sha256`, which is
+  saved, and removed only when the two disagree.
+
 ## 0.7.3: 4 December 2026
 
 Known Releases: 0.13.0 to 0.15.0. Protocol 6, unchanged.

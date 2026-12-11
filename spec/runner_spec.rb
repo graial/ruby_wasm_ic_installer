@@ -74,10 +74,39 @@ RSpec.describe RubyWasmIcInstaller::Runner do
       expect(seen).to eq(%w[icp deploy app --mode upgrade -e ic])
     end
 
+    it "passes --yes only when asked, before the passthrough args" do
+      seen = nil
+      r = described_class.new(canister: "app", icp_args: ["-e", "ic"], spawn: ->(*argv) { (seen = argv) && ["", "", ok] })
+      r.deploy(yes: true)
+      expect(seen).to eq(%w[icp deploy app --mode upgrade --yes -e ic])
+    end
+
+    it "raises Breaking with the check's method lines when icp's Candid check stops the upgrade" do
+      err = "ERROR Candid interface compatibility check failed for canister 'app'.\n\n" \
+            "ERROR Method build_info_minimal_info is only in the expected type\nERROR Use --yes to bypass this check.\n"
+      r = described_class.new(canister: "app", spawn: ->(*) { ["", err, bad] })
+      expect { r.deploy }.to raise_error(described_class::Breaking) { |e|
+        expect(e.details).to eq(["ERROR Method build_info_minimal_info is only in the expected type"])
+        expect(e.message).to start_with("icp deploy app --mode upgrade failed (icp-cli's message follows):")
+      }
+      r = described_class.new(canister: "app", spawn: ->(*) { ["", err, bad] })
+      expect { r.deploy(yes: true) }.to raise_error(described_class::CallError) { expect(_1).not_to be_a(described_class::Breaking) }
+    end
+
     it "gives icp's message under the header when it fails" do
       r = described_class.new(canister: "app", spawn: ->(*) { ["", "cannot read rand_salt", bad] })
       expect { r.deploy }.to raise_error(described_class::CallError,
                                          "icp deploy app --mode upgrade failed (icp-cli's message follows):\ncannot read rand_salt")
+    end
+  end
+
+  describe "metadata" do
+    it "reads a metadata section with icp canister metadata, or nil when icp fails" do
+      seen = nil
+      r = described_class.new(canister: "app", icp_args: ["-e", "ic"], spawn: ->(*argv) { (seen = argv) && ["service : {}\n", "", ok] })
+      expect(r.metadata("candid:service")).to eq("service : {}\n")
+      expect(seen).to eq(%w[icp canister metadata app candid:service -e ic])
+      expect(described_class.new(canister: "a", spawn: ->(*) { ["", "no", bad] }).metadata("candid:service")).to be_nil
     end
   end
 

@@ -37,7 +37,7 @@ module RubyWasmIcInstaller
     # The builder Releases these tables were checked against (ADR 0001). A
     # target before the oldest is refused; one after the newest is warned of.
     OLDEST_KNOWN = ::Gem::Version.new("0.13.0")
-    NEWEST_KNOWN = ::Gem::Version.new("0.15.0")
+    NEWEST_KNOWN = ::Gem::Version.new("0.16.0")
     KNOWN_RELEASES = ::Gem::Requirement.new(">= #{OLDEST_KNOWN}", "<= #{NEWEST_KNOWN}")
 
     # The Release a CI dry run's module reports: not a Release.

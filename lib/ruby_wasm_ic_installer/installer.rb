@@ -38,8 +38,12 @@ module RubyWasmIcInstaller
       end
     end
 
-    def initialize(runner:, gem_files:, budget: Plan::DEFAULT_BUDGET, config: Config.empty, flags: {}, app_files: nil)
+    # `allow_breaking`: an upgrade may break the Candid interface (Breaking).
+    def initialize(runner:, gem_files:, budget: Plan::DEFAULT_BUDGET, config: Config.empty, flags: {}, app_files: nil,
+                   allow_breaking: false)
       @runner = runner
+      @breaking = Breaking.new(runner: runner, allow: allow_breaking,
+                               did: config.packed_module&.sub(/\.wasm\z/, ".did"))
       @gem_files = gem_files
       @app_files = app_files || (config.application && AppFiles.new(config.application, ignore: config.ignore))
       @budget = budget
@@ -263,7 +267,7 @@ module RubyWasmIcInstaller
     # Deploys the project as an upgrade, then checks the boot.
     def upgrade!(report)
       report << "call icp deploy --mode upgrade"
-      @runner.deploy
+      @breaking.deploy(report)
       i = installed
       results = @config.verify.empty? ? [] : verify_calls(@config.verify)
       report.concat(results)

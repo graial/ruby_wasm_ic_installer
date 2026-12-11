@@ -25,6 +25,21 @@ module RubyWasmIcInstaller
       end
     end
 
+    # `icp deploy` stopped at its Candid compatibility check: the upgrade
+    # would break the interface. `details` are the check's lines naming a
+    # method (icp-cli stops at the first difference, so usually one).
+    class Breaking < CallError
+      attr_reader :details
+
+      def initialize(message, details:)
+        super(message)
+        @details = details
+      end
+    end
+
+    # icp-cli's words when its Candid check refuses an upgrade.
+    BREAKING = /Candid interface compatibility check failed|Use --yes to bypass this check/
+
     # `spawn` is called as spawn.(*argv) and returns [stdout, stderr, status];
     # the default is Open3.capture3.
     def initialize(canister:, icp: "icp", icp_args: [], spawn: nil)
@@ -54,14 +69,27 @@ module RubyWasmIcInstaller
     # `icp deploy <canister> --mode upgrade`: builds and installs the project's
     # module as an upgrade, which boots the canister again. With `mode: nil`,
     # icp chooses (a new canister is created and installed); `cycles` goes to
-    # a new mainnet canister.
-    def deploy(mode: "upgrade", cycles: nil)
+    # a new mainnet canister. `yes` passes `--yes`, which skips icp-cli's
+    # Candid compatibility check (only --allow-breaking asks for it). A
+    # deploy that check stops raises Breaking.
+    def deploy(mode: "upgrade", cycles: nil, yes: false)
       argv = [@icp, "deploy", @canister, *(mode ? ["--mode", mode] : []), *(cycles ? ["--cycles", cycles.to_s] : []),
-              *@icp_args]
+              *(yes ? ["--yes"] : []), *@icp_args]
       out, err, status = utf8(*@spawn.call(*argv))
-      raise CallError, failure(argv.drop(1).first(4).join(" ").prepend("icp "), out, err) unless status.success?
+      return out if status.success?
 
-      out
+      message = failure(argv.drop(1).first(4).join(" ").prepend("icp "), out, err)
+      text = "#{err}\n#{out}"
+      raise CallError, message unless !yes && text.match?(BREAKING)
+
+      raise Breaking.new(message, details: text.lines.grep(/\bMethod\b/).map(&:strip).uniq)
+    end
+
+    # A metadata section of the installed module (`icp canister metadata`),
+    # or nil when there is none or icp can't say.
+    def metadata(name)
+      out, _err, status = utf8(*@spawn.call(@icp, "canister", "metadata", @canister, name, *@icp_args))
+      status.success? ? out : nil
     end
 
     # The installed module's sha256 as `icp canister status --json` reports

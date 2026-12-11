@@ -18,7 +18,7 @@ module RubyWasmIcInstaller
   #
   # What it trusts, in order: the `<file>.sha256` the Release publishes
   # beside each file (sha256sum's format, as ruby_wasm_builder does from
-  # 0.15.0 at least); else base_sha256: and packer_sha256: in the config;
+  # 0.15.0 at least, and 0.16.0 beside its SHA256SUMS); else base_sha256: and packer_sha256: in the config;
   # with neither it refuses. When both are there and disagree, it refuses and
   # names both. Downloads are cached per Release under the cache folder and
   # checked on every use.
@@ -157,22 +157,36 @@ module RubyWasmIcInstaller
 
     # The cached file, used without asking the Release when its sha256 is its
     # pin, or the Release's .sha256 saved beside it when it was first checked.
-    # Otherwise fetched (only what is missing) and checked, and the Release's
-    # .sha256 saved.
+    # A cached file with neither (a cache filled by hand, or by 0.7.0, which
+    # saved no .sha256) is kept and checked against the Release's .sha256,
+    # which is then saved; it is removed only when the two disagree, so an
+    # unreachable Release leaves it in the cache. Otherwise fetched (only what
+    # is missing) and checked, and the Release's .sha256 saved.
     def checked(dir, name, pinned, key)
       path = File.join(dir, name)
       saved = File.file?("#{path}.sha256") ? sha_of(File.read("#{path}.sha256")) : nil
       disagree!(name, saved, pinned, key) if saved && pinned
+      asked = false
       if File.file?(path)
         got = Digest::SHA256.file(path).hexdigest
         return path if got == pinned || got == saved
 
-        File.delete(path) # matches neither: fetched again
+        if pinned.nil? && saved.nil?
+          from_release = published(name)
+          asked = true
+          return save_sum(path, name, from_release) if got == expected(name, from_release, nil, key)
+        end
+        File.delete(path) # disagrees with what it is checked against: fetched again
       end
 
-      from_release = published(name)
+      from_release = published(name) unless asked
       path = fetched(dir, name, expected(name, from_release, pinned, key))
-      File.write("#{path}.sha256", "#{from_release}  #{name}\n") if from_release
+      from_release ? save_sum(path, name, from_release) : path
+    end
+
+    # Saves the Release's .sha256 beside the cached file; the file.
+    def save_sum(path, name, sha)
+      File.write("#{path}.sha256", "#{sha}  #{name}\n")
       path
     end
 

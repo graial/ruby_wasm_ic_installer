@@ -7,15 +7,15 @@ module RubyWasmIcInstaller
   class CLI
     USAGE = <<~TEXT
       Usage:
-        ruby_wasm_ic_installer install CANISTER [--lock Gemfile.lock] [--dry-run] [--upgrade] [icp options]
+        ruby_wasm_ic_installer install CANISTER [--lock Gemfile.lock] [--dry-run] [--upgrade [--allow-breaking]] [icp options]
         ruby_wasm_ic_installer status  CANISTER [icp options]
         ruby_wasm_ic_installer verify  CANISTER [icp options]
         ruby_wasm_ic_installer verify-init [--lock Gemfile.lock] [--yes]
         ruby_wasm_ic_installer prune   CANISTER [--dry-run] [icp options]
-        ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade] [icp options]
+        ruby_wasm_ic_installer rollback CANISTER [GENERATION] [--dry-run] [--upgrade [--allow-breaking]] [icp options]
         ruby_wasm_ic_installer setup   APP_DIR  [--yes | --check]
         ruby_wasm_ic_installer pack    APP_DIR  [--out WASM | --did | --fetch]
-        ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [--force] [icp options]
+        ruby_wasm_ic_installer deploy  CANISTER [--lock Gemfile.lock] [--out WASM] [--cycles N] [--force] [--allow-breaking] [icp options]
         ruby_wasm_ic_installer secrets set    CANISTER NAME [--from-env VAR] [icp options]   (else the value on stdin)
         ruby_wasm_ic_installer secrets remove CANISTER NAME [icp options]
 
@@ -64,6 +64,8 @@ module RubyWasmIcInstaller
         --budget BYTES          the largest batch, in bytes of Candid (default: #{Plan::DEFAULT_BUDGET})
         --out WASM              where pack writes the module (else the config's packed_module)
         --cycles N              cycles for a canister deploy creates
+        --allow-breaking        let this upgrade break the Candid interface (passes --yes to icp
+                                deploy); without it a breaking upgrade stops, naming the methods
         -h, --help, --version
     TEXT
 
@@ -85,7 +87,7 @@ module RubyWasmIcInstaller
     def run(argv)
       opts = { lock: nil, icp: "icp", icp_args: [], dry_run: false, yes: false, check: false,
                upgrade: false, flags: {}, config: nil, project_root: nil, out: nil, did: false, fetch: false,
-               from_env: nil, cycles: nil, force: false,
+               from_env: nil, cycles: nil, force: false, allow_breaking: false,
                cache: File.join(Dir.home, ".cache", "ruby_wasm_ic_installer"), budget: Plan::DEFAULT_BUDGET }
       args = parser(opts).parse(argv)
       return 0 if opts[:done]
@@ -97,6 +99,9 @@ module RubyWasmIcInstaller
       generation = rollback_generation(args.shift) if command == "rollback" && args.any?
       raise Error, "#{USAGE}\nunexpected: #{args.join(' ')}" unless args.empty?
       raise Error, USAGE if command.nil? || (target.nil? && command != "verify-init")
+      if opts[:allow_breaking] && !(command == "deploy" || (%w[install rollback].include?(command) && opts[:upgrade]))
+        raise Error, "--allow-breaking is for an upgrade: deploy, or install or rollback with --upgrade"
+      end
 
       case command
       when "setup" then setup(target, opts)
@@ -144,6 +149,7 @@ module RubyWasmIcInstaller
         o.on("--from-env VAR") { opts[:from_env] = _1 }
         o.on("--cycles N") { opts[:cycles] = _1 }
         o.on("--force") { opts[:force] = true }
+        o.on("--allow-breaking") { opts[:allow_breaking] = true }
         o.on("-e", "--environment ENV") { opts[:icp_args] += ["-e", _1] }
         o.on("-n", "--network NETWORK") { opts[:icp_args] += ["-n", _1] }
         o.on("--identity NAME") { opts[:icp_args] += ["--identity", _1] }
@@ -159,7 +165,7 @@ module RubyWasmIcInstaller
     def installer(canister, opts)
       runner = @runner || Runner.new(canister: canister, icp: opts[:icp], icp_args: opts[:icp_args])
       Installer.new(runner: runner, gem_files: @gem_files || GemFiles.new(cache: opts[:cache]), budget: opts[:budget],
-                    config: config(opts), flags: opts[:flags])
+                    config: config(opts), flags: opts[:flags], allow_breaking: opts[:allow_breaking])
     end
 
     def rollback_generation(arg)
@@ -223,7 +229,8 @@ module RubyWasmIcInstaller
       runner = @runner || Runner.new(canister: canister, icp: opts[:icp], icp_args: opts[:icp_args])
       out = opts[:out] || config(opts).packed_module
       Deploy.new(installer: installer(canister, opts), runner: runner, salt_file: config(opts).salt_file(out),
-                 lockfile: Lockfile.read(lock(opts)), cycles: opts[:cycles], packed_module: out, force: opts[:force]).run
+                 lockfile: Lockfile.read(lock(opts)), cycles: opts[:cycles], packed_module: out, force: opts[:force],
+                 allow_breaking: opts[:allow_breaking]).run
     end
 
     # `secrets set CANISTER NAME` / `secrets remove CANISTER NAME`.

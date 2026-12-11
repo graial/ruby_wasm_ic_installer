@@ -153,27 +153,27 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     end
 
     it "warns of a target Release newer than it knows, and installs" do
-      report = build(config: config("build: minimal\nrelease: 0.16.0\n")).install(lockfile(%w[rack 3.1.8]))
-      expect(report).to include("warning: release 0.16.0 is newer than this Installer knows (0.15.0 at most): " \
+      report = build(config: config("build: minimal\nrelease: 0.17.0\n")).install(lockfile(%w[rack 3.1.8]))
+      expect(report).to include("warning: release 0.17.0 is newer than this Installer knows (0.16.0 at most): " \
                                 "its tables may be out of date",
                                 match(/\Asend rack-3.1.8/))
     end
 
     it "refuses that Release under --strict, before anything is sent" do
-      c = config("build: minimal\nrelease: 0.16.0\n")
+      c = config("build: minimal\nrelease: 0.17.0\n")
       expect { build(config: c, flags: { strict: true }).install(lockfile(%w[rack 3.1.8])) }
-        .to raise_error(described_class::Refused, /refused \(strict\).*\n  release 0.16.0 is newer than this Installer knows/m)
+        .to raise_error(described_class::Refused, /refused \(strict\).*\n  release 0.17.0 is newer than this Installer knows/m)
       expect(@canister.calls.map(&:first).uniq).to eq(["installed"])
     end
 
     it "are shown by status, with the warning when the target is newer" do
-      expect(build.status).to include("known releases: 0.13.0 to 0.15.0 (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
-      expect(build(config: config("build: minimal\nrelease: 0.16.0\n")).status)
-        .to include(match(/\Awarning: release 0.16.0 is newer than this Installer knows/))
+      expect(build.status).to include("known releases: 0.13.0 to 0.16.0 (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
+      expect(build(config: config("build: minimal\nrelease: 0.17.0\n")).status)
+        .to include(match(/\Awarning: release 0.17.0 is newer than this Installer knows/))
     end
 
     it "warns of nothing for a Release it knows" do
-      %w[0.13.0 0.14.0 0.15.0].each do |r|
+      %w[0.13.0 0.14.0 0.15.0 0.16.0].each do |r|
         expect(build(config: config("build: minimal\nrelease: #{r}\n")).install(lockfile(%w[rack 3.1.8])).grep(/newer than/))
           .to eq([])
       end

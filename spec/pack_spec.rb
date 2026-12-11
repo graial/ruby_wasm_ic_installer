@@ -166,6 +166,43 @@ RSpec.describe RubyWasmIcInstaller::Pack do
       }
     end
 
+    # A cache filled by 0.7.0 (which saved no .sha256) or by hand, with no pin.
+    def unsaved_cache
+      publish_sums
+      pack.fetch
+      FileUtils.rm(Dir[File.join(@dir, "cache/builder/0.15.0/*.sha256")])
+      @fetched.clear
+    end
+
+    it "keeps a cached file with no pin and no saved sum when the Release can't be reached" do
+      unsaved_cache
+      expect { offline(pack).fetch }.to raise_error(described_class::Refused, /could not reach/)
+      expect(File.read(File.join(@dir, "cache/builder/0.15.0", base_name))).to eq(@base)
+    end
+
+    it "checks such a file against the Release's .sha256 and saves it, without fetching the file again" do
+      unsaved_cache
+      pack.fetch
+      expect(@fetched).to eq([url("#{base_name}.sha256"), url("packer-0.15.0.tar.gz.sha256")])
+      expect(File.read(File.join(@dir, "cache/builder/0.15.0", "#{base_name}.sha256"))).to start_with(sha(@base))
+      expect { offline(pack).fetch }.not_to raise_error
+    end
+
+    it "fetches such a file again only when the Release's .sha256 disagrees with it" do
+      unsaved_cache
+      File.write(File.join(@dir, "cache/builder/0.15.0", base_name), "stale")
+      pack.fetch
+      expect(@fetched).to eq([url("#{base_name}.sha256"), url(base_name), url("packer-0.15.0.tar.gz.sha256")])
+      expect(File.read(File.join(@dir, "cache/builder/0.15.0", base_name))).to eq(@base)
+    end
+
+    it "keeps such a file when the Release publishes no .sha256, refusing as before" do
+      unsaved_cache
+      @served.delete(url("#{base_name}.sha256"))
+      expect { pack.fetch }.to raise_error(described_class::Refused, /publishes no #{base_name}.sha256/)
+      expect(File.read(File.join(@dir, "cache/builder/0.15.0", base_name))).to eq(@base)
+    end
+
     it "refuses a pin that disagrees with the Release's saved .sha256, and fetches again a cached file that matches neither" do
       publish_sums
       pack.fetch
