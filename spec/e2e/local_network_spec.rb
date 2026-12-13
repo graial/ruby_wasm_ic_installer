@@ -14,8 +14,8 @@ require "socket"
 # ruby_wasm_ic_minimal, which `full` refuses.
 #
 # Skipped unless asked:
-#   E2E_BASE=path/to/ruby-3.3-wasm32-unknown-icp-minimal-0.15.0.wasm
-#   E2E_PACKER=path/to/packer-0.15.0         (the unpacked packer tarball)
+#   E2E_BASE=path/to/ruby-3.3-wasm32-unknown-icp-minimal-0.17.0.wasm
+#   E2E_PACKER=path/to/packer-0.17.0         (the unpacked packer tarball)
 #   E2E_BUILD=minimal|full                   (default: from E2E_BASE's name)
 #   E2E_PORT=8123                            (the network's port; default: a free one,
 #                                             so another project's network on 8000 can stay)
@@ -103,8 +103,14 @@ RSpec.describe "the Installer on a local icp-cli network", :e2e do
     expect(get("/books/search?q=Jos%C3%A9")).to eq("q=José")
     status = cli("status", "site", "--icp", icp, "--project-root", @dir)
     expect(status).to include("boot: booted", "running generation: 1", "pending generation: 1",
-                              "installed: #{sent.join(', ')}", "known releases: 0.13.0 to 0.15.0 " \
-                              "(ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
+                              "installed: #{sent.join(', ')}",
+                              "known releases: #{RubyWasmIcInstaller::Rules::OLDEST_KNOWN} to " \
+                              "#{RubyWasmIcInstaller::Rules::NEWEST_KNOWN} (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
+    # From builder 0.17.0 the canister checks each file on arrival (IC.sha256).
+    if Gem::Version.new(base[/-(\d+\.\d+\.\d+)\.wasm\z/, 1] || "0") >= Gem::Version.new("0.17.0")
+      expect(report).to include("check: each file goes with its sha256, and the canister refuses one whose bytes don't match")
+      expect(status).to include("checked on arrival: yes (IC.sha256); #{sent.size} of #{sent.size} installed versions have digests")
+    end
 
     again = cli("install", "site", "--lock", File.join(@dir, "Gemfile.lock"), "--icp", icp,
                 "--project-root", @dir, "--cache", File.join(@dir, "cache"))

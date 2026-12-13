@@ -409,9 +409,9 @@ one; the Installer keeps no state of its own, so a move from one Build or
 Release to another shows as a **transition** line until the canister has been
 upgraded.
 
-**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.16.0,
+**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.17.0,
 which `status` shows. A target Release before 0.13.0 is an error. One newer
-than 0.16.0 installs with a `warning:` that this gem's tables may be out of
+than 0.17.0 installs with a `warning:` that this gem's tables may be out of
 date, which `--strict` turns into a refusal. The Installer's own version
 number says nothing about which Releases it knows.
 
@@ -473,6 +473,17 @@ upgrade, **whatever module that upgrade brings**: the canister half boots
 `/data/setup.rb` as it finds it. So to move a canister to a new Release,
 `install` first (to the canister still running the old one), then upgrade to
 the new module. This is guaranteed and has a spec.
+
+## Checked on arrival
+
+From 0.8.0 (protocol 7), `install` sends each file with its sha256, because base_modules 0.17.0 on, are able to check hashes in canister with `IC.sha256` and refuse the whole `install_put` call if any file doesn't match.
+Nothing from a refused call is written. The report says so with a `check:`
+line.
+
+The canister keeps each complete version's sums in `/data/sums/`. When `install` finds a version already installed whose digest
+differs from what the lock would send now, it prints a `note:` and keeps it
+as it is: another Installer version may have prepared it differently (a
+rewritten magic comment, say), or it changed.
 
 ## Verifying a boot
 
@@ -599,7 +610,8 @@ target refuses.
 - **Two halves, one version.** The canister half is vendored into the
   Application, so it can be older than this gem. `installed` reports a
   `protocol` number (3 from 0.3.0, 4 from 0.5.0, 5 from 0.6.0, 6 from
-  0.7.0). Against protocol 5 it installs as 0.6.0 did, keeps no secrets, and
+  0.7.0, 7 from 0.8.0). Against protocol 6 it installs as 0.7.x did, sending
+  no sha256, and asks you to re-run `setup`. Against protocol 5 it installs as 0.6.0 did, keeps no secrets, and
   says the canister half carries no Boot Manifest. Against
   protocol 4 the Installer installs gems but no Application, and records no
   generations that ran, so `prune` keeps only what the running and pending
@@ -618,7 +630,7 @@ target refuses.
 
 ```bash
 bundle install
-bundle exec rake          # every spec on MRI, no network; fails below 95% line coverage
+bundle exec rake          # every spec on MRI, no network; fails below 95% line coverage (CI: Ruby 3.3, 3.4 and 4.0)
 
 # to run e2e a local ic network must be running
 E2E_BASE=<path-to-wasm-release>/ruby-3.3-wasm32-unknown-icp-<full-or-minimal>-<version>.wasm E2E_PACKER=$PWD/<path-to-packer>packer-<version> bundle exec rake e2e      # the end-to-end spec on a local icp-cli network
@@ -631,7 +643,8 @@ by the specs and a stand-in for ruby_wasm_builder's `IC`. The Candid encoder
 is held byte for byte to what `@dfinity/didc` encodes for the same values
 (`spec/fixtures/didc-vectors.json`).
 
-`rake e2e` needs `E2E_BASE` (a published Base Module, 0.13.0 or later) and
+`rake e2e` needs `E2E_BASE` (a published Base Module, 0.13.0 or later; 0.17.0
+for the checks on arrival, which it then asserts) and
 `E2E_PACKER` (that Release's unpacked packer), icp-cli as `icp` or `E2E_ICP`,
 and rubygems.org. It runs `setup` on a Roda Application, packs and deploys it,
 installs Rack, Roda and the two `ruby_wasm_ic` gems from a real lock, upgrades,

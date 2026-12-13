@@ -20,7 +20,7 @@ module RubyWasmIcInstaller
 
     OPTIONAL = { protocol: 1, build: nil, release: nil, load_failures: [], linked: nil, boot: nil, history: [],
                  applications: [], application: nil, running_application: nil, manifest: nil, env: [],
-                 secrets: [], shadowed: [], manifest_problems: [], data: [] }.freeze
+                 secrets: [], shadowed: [], manifest_problems: [], data: [], verifies: false, digests: [] }.freeze
     RAN = %i[generation build release boot load_paths application].freeze
     RAN_OPTIONAL = { manifest: nil, secrets: [] }.freeze
 
@@ -63,7 +63,7 @@ module RubyWasmIcInstaller
         *canister_lines(i), target.describe, known_line, *target.warnings.map { "warning: #{_1}" },
         *transition_lines(i, target), *linked(target, i).last,
         *refusal_lines(target, i), *application_lines(i), *manifest_lines(i), *manifest_warnings(i),
-        *boot_lines(i, hint: true), *history_lines(i)
+        *boot_lines(i, hint: true), *history_lines(i), *sums_lines(i)
       ]
     end
 
@@ -89,8 +89,10 @@ module RubyWasmIcInstaller
       prepared = wanted.map { @gem_files.prepare(_1) }
       app = @app_files&.prepare
 
-      plan = Plan.new(prepared, i, budget: @budget, application: app)
+      plan = Plan.new(prepared, i, budget: @budget, application: app, sums: i[:protocol] >= 7)
       report << "application unchanged: #{app.digest}" if app && !plan.sent.include?(app)
+      report.concat(differs_lines(i, [app, *prepared].compact - plan.sent))
+      report.concat(check_lines(i)) if plan.sent.any?
       plan.sent.each do |unit|
         label = unit.equal?(app) ? "application #{app.digest}" : unit.name_version
         report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
@@ -378,6 +380,8 @@ module RubyWasmIcInstaller
        *(i[:protocol] == 4 ? ["canister half: protocol 4, which records no generations that ran: re-run " \
                               "`ruby_wasm_ic_installer setup` to update it"] : []),
        *(i[:protocol] == 5 ? ["canister half: protocol 5, which carries no Boot Manifest: re-run " \
+                              "`ruby_wasm_ic_installer setup` to update it"] : []),
+       *(i[:protocol] == 6 ? ["canister half: protocol 6, which doesn't check files on arrival: re-run " \
                               "`ruby_wasm_ic_installer setup` to update it"] : [])]
     end
 
@@ -479,6 +483,41 @@ module RubyWasmIcInstaller
         "#{h[:generation]} (#{on.empty? ? '' : "#{on}, "}#{h[:boot] || 'boot not reported'})"
       end
       ["generations that ran: #{ran.join(', ')}"]
+    end
+
+    # How what is sent is checked on arrival, for a protocol-7 canister half.
+    def check_lines(i)
+      return [] if i[:protocol] < 7
+      return ["check: each file goes with its sha256, and the canister refuses one whose bytes don't match"] if i[:verifies]
+
+      ["note: this module has no IC.sha256 (ruby_wasm_builder 0.17.0 or later), so files are sent with their " \
+       "sha256 but not checked on arrival"]
+    end
+
+    # Installed versions this run doesn't send whose digest on the canister
+    # differs from what this lock would send: sent by another Installer, or
+    # changed since.
+    def differs_lines(i, units)
+      have = i[:digests].to_h { _1.split(" ", 2) }
+      units.filter_map do |u|
+        theirs = have[u.name_version]
+        ours = theirs && Plan.digest(u.files)
+        next unless ours && ours != theirs
+
+        "note: #{u.name_version} on the canister (#{theirs[0, 12]}) differs from what this lock would send " \
+          "(#{ours[0, 12]}): another Installer version prepared it, or it changed; it is kept as it is"
+      end
+    end
+
+    # What a protocol-7 canister half says about checking on arrival.
+    def sums_lines(i)
+      return [] if i[:protocol] < 7
+      unless i[:verifies]
+        return ["checked on arrival: no, this module has no IC.sha256 (ruby_wasm_builder 0.17.0 or later)"]
+      end
+
+      units = i[:gems].size + i[:applications].size
+      ["checked on arrival: yes (IC.sha256); #{i[:digests].size} of #{units} installed versions have digests"]
     end
 
     def names_of(paths) = paths.map { _1.split("/").first }.uniq

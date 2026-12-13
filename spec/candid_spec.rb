@@ -19,6 +19,13 @@ RSpec.describe RubyWasmIcInstaller::Candid do
       expect(c.install_files([])).to eq(hex.("install_files_empty"))
     end
 
+    it "encodes a protocol-7 install_put batch, each file with its sha256 or none" do
+      files = [{ path: "rack-3.1.8/lib/rack.rb", body: "module Rack; end\n", sha256: "\xa1".b * 32 },
+               { path: "rack-3.1.8/lib/rack/version.rb", body: "\x00\xff".b, sha256: nil }]
+      expect(c.install_put_files(files)).to eq(hex.("install_put_two"))
+      expect(c.install_put_files([])).to eq(hex.("install_put_empty"))
+    end
+
     it "encodes an install_commit with gems and no setup, and with a setup and no gems" do
       expect(c.install_commit(gems: %w[rack-3.1.8 roda-3.109.0])).to eq(hex.("commit_gems"))
       expect(c.install_commit(gems: [], setup: { generation: 7, load_paths: %w[rack-3.1.8/lib roda-3.109.0/lib] }))
@@ -117,6 +124,14 @@ RSpec.describe RubyWasmIcInstaller::Candid do
       files = [{ path: "a-1/lib/a.rb", body: "x" * 200 }, { path: "a-1/lib/b.rb", body: "y" }]
       sizes = files.sum { c.install_file_size(_1[:path], _1[:body]) }
       expect(c.install_files(files).bytesize).to eq(sizes + c.install_files_overhead(2))
+    end
+
+    it "sizes a file with its sha256 as install_put_files encodes it" do
+      files = [{ path: "a-1/lib/a.rb", body: "x" * 200, sha256: "\x01".b * 32 }, { path: "a-1/lib/b.rb", body: "y", sha256: "\x02".b * 32 }]
+      sizes = files.sum { c.install_file_size(_1[:path], _1[:body], sums: true) }
+      expect(c.install_put_files(files).bytesize).to eq(sizes + c.install_files_overhead(2, sums: true))
+      back = c.decode(c.install_put_files(files)).first.map { c.record(_1, :path, :body, :sha256) }
+      expect(back.map { _1[:sha256] }).to eq(["\x01".b * 32, "\x02".b * 32])
     end
   end
 end

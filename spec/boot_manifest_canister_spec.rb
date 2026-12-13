@@ -210,7 +210,7 @@ RSpec.describe "the Boot Manifest on the canister" do
       manifest!(status_visibility: "public")
       boot!
       IC.controller = false
-      expect(installed[:protocol]).to eq(6)
+      expect(installed[:protocol]).to eq(7)
     end
   end
 

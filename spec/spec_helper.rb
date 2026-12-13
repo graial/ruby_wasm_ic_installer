@@ -32,5 +32,6 @@ RSpec.configure do |config|
     $LOAD_PATH.replace(saved)
     RubyWasmIcInstaller::Canister.data_dir = nil
     IC.controller = true
+    IC.hashes!
   end
 end

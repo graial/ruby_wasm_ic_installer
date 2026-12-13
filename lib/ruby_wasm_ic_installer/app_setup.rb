@@ -24,13 +24,14 @@ module RubyWasmIcInstaller
     BLOCK = /^#{Regexp.escape(OPEN)}.*?^#{Regexp.escape(CLOSE)}\n?/m
     NAMES = %w[install_put install_commit install_remove install_secret_put install_secret_remove install_verify
                installed].freeze
-    TYPES = %w[InstallFile InstallSetup InstallCommit GenerationRan Installed].freeze
+    TYPES = %w[InstallFile InstallPutFile InstallSetup InstallCommit GenerationRan Installed].freeze
     VENDOR = File.join("vendor", "ruby_wasm_ic_installer")
     CANISTER_SOURCE = File.expand_path("canister.rb", __dir__)
 
     INTERFACE = <<~RUBY
       #{OPEN}#{NOTE}
       type :InstallFile,   record(path: Text, body: Blob)
+      type :InstallPutFile, record(path: Text, body: Blob, sha256: Opt[Blob])
       type :InstallSetup,  record(generation: Nat64, load_paths: Vec[Text], application: Opt[Text])
       type :InstallCommit, record(gems: Vec[Text], setup: Opt[:InstallSetup])
       type :GenerationRan, record(generation: Nat64, build: Opt[Text], release: Opt[Text], boot: Opt[Text],
@@ -42,8 +43,9 @@ module RubyWasmIcInstaller
                                   linked: Opt[Vec[Text]], boot: Opt[Text], history: Vec[:GenerationRan],
                                   applications: Vec[Text], application: Opt[Text], running_application: Opt[Text],
                                   manifest: Opt[Text], env: Vec[Text], secrets: Vec[Text], shadowed: Vec[Text],
-                                  manifest_problems: Vec[Text], data: Vec[Text])
-      update :install_put,           takes: [Vec[:InstallFile]], returns: Text
+                                  manifest_problems: Vec[Text], data: Vec[Text], verifies: Bool,
+                                  digests: Vec[Text])
+      update :install_put,           takes: [Vec[:InstallPutFile]], returns: Text
       update :install_commit,        takes: [:InstallCommit],    returns: Text
       update :install_remove,        takes: [Text],              returns: Text
       update :install_secret_put,    takes: [Vec[:InstallFile]], returns: Text

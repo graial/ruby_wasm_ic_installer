@@ -82,14 +82,36 @@ module RubyWasmIcInstaller
       MAGIC + table + leb(1) + sleb(0) + values
     end
 
-    # The size install_files would give one file inside a batch: what the
-    # batching counts against a call's budget.
-    def install_file_size(path, body)
-      leb(path.bytesize).bytesize + path.bytesize + leb(body.bytesize).bytesize + body.bytesize
+    # (vec record { path : text; body : blob; sha256 : opt blob }): one
+    # install_put batch for a protocol-7 canister half, each file with its
+    # sha256 (32 bytes) or nil.
+    def install_put_files(files)
+      # didc's order again: sha256's hash is the lowest, so its opt comes
+      # first and the blob after it, which body then shares.
+      table = types(
+        "\x6d".b + sleb(1),                                                       # 0: vec InstallPutFile
+        record_type([["path", sleb(TEXT)], ["body", sleb(3)], ["sha256", sleb(2)]]), # 1: InstallPutFile
+        "\x6e".b + sleb(3),                                                       # 2: opt blob
+        "\x6d".b + sleb(NAT8)                                                     # 3: blob
+      )
+      values = leb(files.size) + files.map do |f|
+        sum = f[:sha256]
+        record_value("path" => text_value(f.fetch(:path)), "body" => blob_value(f.fetch(:body)),
+                     "sha256" => sum ? "\x01".b + blob_value(sum) : "\x00".b)
+      end.join.b
+      MAGIC + table + leb(1) + sleb(0) + values
     end
 
-    # The fixed bytes of an install_files message holding `count` files.
-    def install_files_overhead(count) = install_files([]).bytesize - 1 + leb(count).bytesize
+    # The size one file takes inside a batch: what the batching counts
+    # against a call's budget. `sums`: with its sha256 (install_put_files).
+    def install_file_size(path, body, sums: false)
+      leb(path.bytesize).bytesize + path.bytesize + leb(body.bytesize).bytesize + body.bytesize + (sums ? 34 : 0)
+    end
+
+    # The fixed bytes of a batch holding `count` files.
+    def install_files_overhead(count, sums: false)
+      (sums ? install_put_files([]) : install_files([])).bytesize - 1 + leb(count).bytesize
+    end
 
     # (text)
     def text_arg(s) = MAGIC + leb(0) + leb(1) + sleb(TEXT) + text_value(s)

@@ -115,3 +115,11 @@ _Avoid_: boot result, boot status, health
 
 **Protocol**:
 The version of the Canister half's interface, which `installed` reports. It can be older than the Installer, because the Canister half is vendored.
+
+**Checked on arrival**:
+Said of a file whose bytes the Canister half hashed with `IC.sha256` when `install_put` brought them, and found to match the sha256 sent with them. A call with any file that doesn't match is refused whole. Only a module from Release 0.17.0 on can check.
+_Avoid_: verified (that's `verify`, which requires names), validated
+
+**Digest**:
+The sha256 of a unit's sums: one `<sha256>  <path>` line per file, sorted by path. `installed` reports one for each complete gem version or Installed Application version all of whose files were Checked on arrival. It is not the Installed Application's own digest, which names its folder.
+_Avoid_: checksum (the lock's, of a `.gem` file), hash

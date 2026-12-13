@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "digest"
+
 module RubyWasmIcInstaller
   # What one install run sends (W29, Q10): every prepared gem the canister
   # lacks, whole, packed into install_put batches by bytes, each followed by
@@ -10,6 +12,9 @@ module RubyWasmIcInstaller
   # W28 saw 2,093,069 bytes pass and 2,101,455 refused at submission, so the
   # default leaves room for the envelope icp-cli adds). A gem bigger than a
   # batch spans several; .partial holds it until its commit.
+  #
+  # With `sums` (a protocol-7 canister half) each file goes with its sha256,
+  # which the canister checks on arrival.
   class Plan
     DEFAULT_BUDGET = 2_000_000
 
@@ -20,8 +25,9 @@ module RubyWasmIcInstaller
     # `prepared`: GemFiles::Prepared in the lock's order (stand-ins already
     # left out). `installed`: the canister's installed() record.
     # `application`: the AppFiles::Prepared to send and name, or nil.
-    def initialize(prepared, installed, budget: DEFAULT_BUDGET, application: nil)
+    def initialize(prepared, installed, budget: DEFAULT_BUDGET, application: nil, sums: false)
       @budget = budget
+      @sums = sums
       have = installed[:gems] + installed.fetch(:applications, []).map { "application/#{_1}" }
       @sent = [application, *prepared].compact.reject { have.include?(_1.name_version) }
       @steps = []
@@ -36,6 +42,16 @@ module RubyWasmIcInstaller
 
     def empty? = @steps.empty?
 
+    # A unit's digest, as a protocol-7 canister half reports it: the sha256
+    # of one "<hex>  <path>" line per file, sorted by path. nil when a path
+    # can't sit on a line, which the canister half records no sums for.
+    def self.digest(files)
+      return nil if files.keys.any? { _1.match?(/[\r\n]/) }
+
+      lines = files.map { |rel, body| [rel.b, "#{Digest::SHA256.hexdigest(body)}  #{rel}\n".b] }
+      Digest::SHA256.hexdigest(lines.sort_by(&:first).map(&:last).join)
+    end
+
     private
 
     def batch!
@@ -45,7 +61,7 @@ module RubyWasmIcInstaller
       flush = lambda do
         next if files.empty?
 
-        @steps << Step.new(method: "install_put", args: Candid.install_files(files),
+        @steps << Step.new(method: "install_put", args: @sums ? Candid.install_put_files(files) : Candid.install_files(files),
                            note: "#{files.size} files, #{files.sum { _1[:body].bytesize }} bytes")
         unless done.empty?
           @steps << Step.new(method: "install_commit", args: Candid.install_commit(gems: done),
@@ -58,13 +74,13 @@ module RubyWasmIcInstaller
       @sent.each do |gem|
         gem.files.each do |rel, body|
           path = "#{gem.name_version}/#{rel}"
-          one = Candid.install_file_size(path, body)
-          if one + Candid.install_files_overhead(1) > @budget
+          one = Candid.install_file_size(path, body, sums: @sums)
+          if one + Candid.install_files_overhead(1, sums: @sums) > @budget
             raise Error, "#{path} is #{body.bytesize} bytes, more than one call can carry (#{@budget})"
           end
 
-          flush.call if size + one + Candid.install_files_overhead(files.size + 1) > @budget
-          files << { path: path, body: body }
+          flush.call if size + one + Candid.install_files_overhead(files.size + 1, sums: @sums) > @budget
+          files << { path: path, body: body, **(@sums ? { sha256: Digest::SHA256.digest(body) } : {}) }
           size += one
         end
         done << gem.name_version

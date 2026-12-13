@@ -23,6 +23,8 @@ class InMemoryCanister
   # `protocol_three!` answers as 0.3.x and 0.4.x's did: no `boot`.
   # `protocol_four!` answers as 0.5.x's did: no `history`.
   # `protocol_five!` answers as 0.6.x's did: no Boot Manifest fields.
+  # `protocol_six!` answers as 0.7.x's did: no verifies or digests, and
+  # install_put takes no sha256.
   attr_accessor :build, :release, :linked
 
   # What `icp canister status` reports as the installed module's hash (hex), or nil.
@@ -33,6 +35,7 @@ class InMemoryCanister
   def protocol_three! = @protocol = 3
   def protocol_four! = @protocol = 4
   def protocol_five! = @protocol = 5
+  def protocol_six! = @protocol = 6
 
   def initialize(dir)
     @dir = dir
@@ -85,7 +88,12 @@ class InMemoryCanister
   def handle(method, values)
     case method
     when "install_put"
-      files = values.first.map { |r| C.record(r, :path, :body) }
+      files = values.first.map do |r|
+        f = C.record(r, :path, :body)
+        sum = r[C.idl_hash(:sha256)]
+        raise ArgumentError, "install_put takes no sha256 before protocol 7" if sum && @protocol
+        f.merge(sha256: sum)
+      end
       install_put(files)
     when "install_commit"
       r = C.record(values.first, :gems, :setup)
@@ -93,11 +101,11 @@ class InMemoryCanister
       install_commit(r)
     when "install_remove" then install_remove(values.first)
     when "install_secret_put"
-      raise ArgumentError, "no method install_secret_put" if @protocol
+      raise ArgumentError, "no method install_secret_put" if @protocol && @protocol < 6
 
       install_secret_put(values.first.map { |r| C.record(r, :path, :body) })
     when "install_secret_remove"
-      raise ArgumentError, "no method install_secret_remove" if @protocol
+      raise ArgumentError, "no method install_secret_remove" if @protocol && @protocol < 6
 
       install_secret_remove(values.first)
     when "install_verify"
@@ -135,7 +143,8 @@ class InMemoryCanister
       fields << ["boot", C.sleb(3)]
       values["boot"] = opt_text.(value[:boot])
     end
-    six = @protocol.nil?
+    six = @protocol.nil? || @protocol >= 6
+    seven = @protocol.nil?
     unless @protocol && @protocol < 5
       fields += [["history", C.sleb(6)], ["applications", C.sleb(2)], ["application", C.sleb(3)],
                  ["running_application", C.sleb(3)]]
@@ -161,6 +170,12 @@ class InMemoryCanister
     ran = C.record_type(ran_fields)
     table = C.types(C.record_type(fields), "\x6e".b + C.sleb(C::NAT64), "\x6d".b + C.sleb(C::TEXT),
                     "\x6e".b + C.sleb(C::TEXT), "\x6e".b + C.sleb(2), ran, "\x6d".b + C.sleb(5))
+    if seven
+      fields += [["verifies", C.sleb(C::BOOL)], ["digests", C.sleb(2)]]
+      values.merge!("verifies" => value[:verifies] ? "\x01".b : "\x00".b, "digests" => C.texts_value(value[:digests]))
+      table = C.types(C.record_type(fields), "\x6e".b + C.sleb(C::NAT64), "\x6d".b + C.sleb(C::TEXT),
+                      "\x6e".b + C.sleb(C::TEXT), "\x6e".b + C.sleb(2), ran, "\x6d".b + C.sleb(5))
+    end
     body = C.record_value(values)
     C::MAGIC + table + C.leb(1) + C.sleb(0) + body
   end

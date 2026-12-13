@@ -6,6 +6,32 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.8.0: 13 December 2026
+
+Known Releases: 0.13.0 to 0.17.0. **Protocol 7**: re-run `setup`, pack and
+upgrade once. Checking files on arrival needs a ruby_wasm_builder 0.17.0
+Base Module; everything else still works on 0.13.0 to 0.16.0.
+
+- **Files are checked on arrival.** `install` sends each file's sha256 with
+  its bytes. On a 0.17.0 module the canister half checks it with
+  `IC.sha256` and refuses the whole `install_put` call if any file doesn't
+  match, so nothing from it is written. `install_put` takes a new type,
+  `InstallPutFile` (`sha256: opt blob`). The change is compatible, so the
+  upgrade needs no `--allow-breaking`.
+- **`installed` reports digests**: `verifies` (whether the module has
+  `IC.sha256`) and `digests`, one `<unit> <sha256>` per complete version
+  whose files were all checked. `status` counts them. `install` notes an
+  installed version whose digest differs from what the lock would send.
+- **ruby_wasm_builder 0.17.0 is a Known Release.** It is still Ruby 3.3.3
+  with the same linked extensions, so the tables are unchanged. The
+  Installer's declared types nest 3 levels deep, well inside the packer's
+  new limit of 8. The e2e spec's pin moves to 0.17.0 and asserts the checks.
+- **CI runs the specs on Ruby 4.0 too.** They pass on 4.0.10 with
+  RubyGems and Bundler 4.0.20, and the lockfile parser reads a Bundler 4
+  lock, `CHECKSUMS` included.
+- Against a protocol-6 canister half, `install` sends no sha256, as 0.7.x
+  did, and asks you to re-run `setup`.
+
 ## 0.7.4: 11 December 2026
 
 Known Releases: 0.13.0 to 0.16.0. Protocol 6, unchanged.

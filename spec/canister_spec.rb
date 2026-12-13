@@ -22,9 +22,9 @@ RSpec.describe RubyWasmIcInstaller::Canister do
   def refused(&blk) = expect(&blk).to(raise_error(IC::Refusal))
   def gems_dir = File.join(@data, "gems")
 
-  describe "installed, as protocol 6" do
+  describe "installed, as protocol 7" do
     it "reports the protocol, the builder's Build, Release and linked extensions when it says them, and no load failures" do
-      expect(installed).to include(protocol: 6, build: nil, release: nil, linked: nil, load_failures: [])
+      expect(installed).to include(protocol: 7, build: nil, release: nil, linked: nil, load_failures: [])
       IC.const_set(:BUILD, "full")
       IC.const_set(:RELEASE, "0.0.0")
       IC.const_set(:LINKED_EXTENSIONS, %w[json/ext/parser stringio].freeze)

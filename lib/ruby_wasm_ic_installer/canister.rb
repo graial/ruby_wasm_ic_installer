@@ -4,7 +4,8 @@
 # setup <app_dir>` writes that require and the Declarations it serves.
 #
 # Core Ruby and the builder's IC only (IC.caller, IC.refuse, IC::DATA_DIR,
-# and, from builder 0.14.0, IC::BUILD, IC::RELEASE, IC::LINKED_EXTENSIONS):
+# and, from builder 0.14.0, IC::BUILD, IC::RELEASE, IC::LINKED_EXTENSIONS;
+# from 0.17.0, IC.sha256):
 # it loads on a `minimal` canister, so it names no Encoding constant and
 # requires nothing.
 #
@@ -32,10 +33,19 @@
 #                                       that declares it, kept until removed
 #   /data/secrets/provided/<NAME>       a Provided Secret, as install_secret_put
 #                                       sent it
+#   /data/sums/<unit>.sha256            each file's sha256 of a complete unit,
+#                                       checked on arrival (protocol 7)
+#   /data/sums/.partial/<unit>.sha256   the same, for a unit still arriving
 # Secrets belong to no generation: an upgrade, a Rollback and install_remove
 # leave them as they are (ADR 0003).
 # An Installed Application version travels as the unit
 # "application/<digest>", where a gem travels as "<name>-<version>".
+# Checked on arrival (protocol 7, ADR 0004): install_put takes each file's
+# sha256 beside its bytes, and on a module with IC.sha256 (builder 0.17.0 on)
+# refuses the whole call if any file's bytes hash to something else. The
+# sums are kept per unit, one "<hex>  <path in the unit>" line per file,
+# sorted by path; a unit's digest, which `installed` reports, is the sha256
+# of that text. A unit any of whose files arrived unchecked gets no sums.
 # A version arrives into .partial by install_put and is renamed into place by
 # install_commit, which also writes the setup file, last, once every gem it
 # names is complete. A new setup file takes effect at the next boot. A version
@@ -51,8 +61,10 @@ module RubyWasmIcInstaller
     # adds the Boot Manifest (manifest, env, secrets, shadowed,
     # manifest_problems, data), install_secret_put and install_secret_remove,
     # and the manifest and secrets each generation that ran booted with, and
-    # makes `installed` controllers-only unless declared public.
-    PROTOCOL = 6
+    # makes `installed` controllers-only unless declared public; 7 takes each
+    # file's sha256 in install_put and checks it with IC.sha256, and adds
+    # verifies and digests.
+    PROTOCOL = 7
     MAX_FAILURES = 50
     HISTORY_MAX = 20
 
@@ -83,6 +95,8 @@ module RubyWasmIcInstaller
     # An Installed Application version's name: its digest's first 12 hex.
     DIGEST = /\A[0-9a-f]{12}\z/
     APPLICATION = "application"
+    # A sums line for a file that arrived unchecked: the unit gets no sums.
+    UNCHECKED = "-"
     # A name the Boot Manifest sets in ENV.
     ENV_NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
     MAX_SECRET = 64 * 1024
@@ -108,6 +122,11 @@ module RubyWasmIcInstaller
       def secrets_dir = File.join(data_dir, "secrets")
       def drawn_dir = File.join(secrets_dir, "drawn")
       def provided_dir = File.join(secrets_dir, "provided")
+      def sums_dir = File.join(data_dir, "sums")
+      def sums_partial_dir = File.join(sums_dir, ".partial")
+
+      # Whether this module can check what arrives: IC.sha256, from builder 0.17.0.
+      def verifies? = defined?(IC) && IC.respond_to?(:sha256) ? true : false
 
       # The compiled Boot Manifest the Application carries, or an empty one.
       def manifest
@@ -235,16 +254,34 @@ module RubyWasmIcInstaller
 
       # install_put: files into a unit's .partial folder, each path
       # "<name-version>/<path inside the gem>" or
-      # "application/<digest>/<path inside the Installed Application>".
+      # "application/<digest>/<path inside the Installed Application>", each
+      # with its sha256 (32 bytes) or nil. Every file is checked before any
+      # is written; one that doesn't match refuses the call.
       def put(files)
         controller!
-        files.each do |f|
+        check = verifies?
+        sums = files.map do |f|
           unit, rest = split!(f[:path])
+          want = f[:sha256]
+          next [unit, rest, nil] unless want && check
+
+          IC.refuse("#{f[:path]}: a sha256 is 32 bytes, not #{want.bytesize}") unless want.bytesize == 32
+          got = IC.sha256(f[:body]).b
+          unless got == want.b
+            IC.refuse("#{f[:path]}: its bytes hash to sha256 #{hex(got)}, not the #{hex(want)} sent with it: " \
+                      "nothing in this call was written")
+          end
+          [unit, rest, hex(got)]
+        end
+        sums.zip(files).each do |(unit, rest, sum), f|
           full = File.join(partial_of(unit), rest)
           mkdir_p(File.dirname(full))
           File.binwrite(full, f[:body])
+          note_sum(unit, rest, sum)
         end
-        "wrote #{files.size} files, #{files.sum { _1[:body].bytesize }} bytes"
+        checked = sums.count { _1[2] }
+        "wrote #{files.size} files, #{files.sum { _1[:body].bytesize }} bytes" \
+          "#{checked.zero? ? '' : "; #{checked == files.size ? 'every' : checked} sha256 checked"}"
       end
 
       # install_commit: rename each named .partial directory into place, then
@@ -259,6 +296,7 @@ module RubyWasmIcInstaller
           IC.refuse("#{nv} has nothing in .partial to commit") unless File.directory?(from)
           IC.refuse("#{nv} is already installed") if File.exist?(to)
           File.rename(from, to)
+          commit_sums(nv)
           nv
         end
         msg = "committed #{done.size} gems"
@@ -276,6 +314,7 @@ module RubyWasmIcInstaller
         unit!(nv)
         if File.directory?(partial_of(nv)) && !File.exist?(final_of(nv))
           rm_r(partial_of(nv))
+          rm_f(sums_partial_of(nv))
           return "removed #{nv} from .partial"
         end
         dir = final_of(nv)
@@ -283,6 +322,7 @@ module RubyWasmIcInstaller
         IC.refuse("#{nv} is named by the running boot (generation #{running_generation})") if named?(running_names, nv)
         IC.refuse("#{nv} is named by the pending setup (generation #{pending_generation})") if named?(pending_names, nv)
         rm_r(dir)
+        rm_f(sums_of(nv))
         "removed #{nv}"
       end
 
@@ -344,7 +384,9 @@ module RubyWasmIcInstaller
           secrets: secret_lines(m),
           shadowed: (@shadowed || []).dup,
           manifest_problems: (@problems || []).dup,
-          data: m[:data].map { |name, rel| "#{name} #{rel} #{size_of(File.join(data_dir, rel))}" }
+          data: m[:data].map { |name, rel| "#{name} #{rel} #{size_of(File.join(data_dir, rel))}" },
+          verifies: verifies?,
+          digests: digests
         }
       end
 
@@ -363,6 +405,53 @@ module RubyWasmIcInstaller
       end
 
       private
+
+      def hex(bytes) = bytes.unpack1("H*")
+
+      # Each complete unit with sums, and its digest: "<unit> <hex>".
+      def digests
+        return [] unless verifies?
+
+        units = list(gems_dir) + list(applications_dir).map { "#{APPLICATION}/#{_1}" }
+        units.filter_map do |unit|
+          path = sums_of(unit)
+          "#{unit} #{hex(IC.sha256(File.binread(path)).b)}" if File.file?(path)
+        end
+      end
+
+      def sums_of(unit) = File.join(sums_dir, "#{unit}.sha256")
+      def sums_partial_of(unit) = File.join(sums_partial_dir, "#{unit}.sha256")
+
+      # One file's sum, appended to its unit's partial sums: "-" when it
+      # arrived unchecked, or when its path can't sit on a line.
+      def note_sum(unit, rest, sum)
+        sum = UNCHECKED if sum.nil? || rest.match?(/[\r\n]/)
+        path = sums_partial_of(unit)
+        mkdir_p(File.dirname(path))
+        File.open(path, "ab") { _1.write("#{sum}  #{rest}\n") }
+      end
+
+      # At commit: the unit's partial sums, one line per path (the last sent
+      # wins), sorted, become its sums; none if any file arrived unchecked.
+      def commit_sums(unit)
+        from = sums_partial_of(unit)
+        to = sums_of(unit)
+        rm_f(to)
+        return unless File.file?(from)
+
+        by_path = {}
+        File.binread(from).each_line(chomp: true) do |line|
+          sum, rest = line.split("  ", 2)
+          by_path[rest] = sum
+        end
+        File.delete(from)
+        return if by_path.value?(UNCHECKED)
+
+        mkdir_p(File.dirname(to))
+        File.binwrite(to, by_path.sort.map { |rest, sum| "#{sum}  #{rest}\n" }.join)
+      end
+
+      def rm_f(path) = File.file?(path) && File.delete(path)
 
       # What the builder says about this module, once it says it (IC::BUILD,
       # IC::RELEASE, IC::LINKED_EXTENSIONS); nil until then. Reported as
