@@ -227,6 +227,57 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     expect(File.read(File.join(@app, "ic-interface.did"))).to eq("service : {}\n")
   end
 
+  describe "Declared Methods (0.8.1)" do
+    let(:did) { %(service : {\n  "greet" : (text) -> (text);\n  "count" : () -> (nat64) query;\n}\n) }
+
+    def pack_with_did(cfg = config)
+      p = pack(cfg)
+      p.instance_variable_set(:@spawn, lambda { |*argv|
+        @ran << argv
+        next Open3.capture2e(*argv) if argv.first == "tar"
+
+        [argv.include?("--did") ? did : "packed", Struct.new(:success?, :exitstatus).new(true, 0)]
+      })
+      p
+    end
+
+    before do
+      publish_sums
+      File.write(File.join(@app, "ic-interface.rb"), "update :greet, takes: [Text], returns: Text\n")
+    end
+
+    let(:out) { File.join(@dir, "deploy/backend.wasm") }
+
+    it "refuses before the packer packs when a Declared Method has no top-level method" do
+      File.write(File.join(@app, "app.rb"), "def greet(name) = name\n")
+      expect { pack_with_did.run(@app, out: out) }.to raise_error(RubyWasmIcInstaller::DeclaredMethods::Missing) { |e|
+        expect(e.message.lines.first).to eq("ic-interface.rb declares count, and app.rb defines no top-level method count\n")
+      }
+      expect(@ran.reject { _1.first == "tar" }.map { _1.drop(2).first }).to eq(["--did"])
+    end
+
+    it "packs once each one has a top-level method, in app.rb or a vendored file" do
+      File.write(File.join(@app, "app.rb"), "def greet(name) = name\n")
+      FileUtils.mkdir_p(File.join(@app, "vendor/counter"))
+      File.write(File.join(@app, "vendor/counter/counter.rb"), "def count = 0\n")
+      pack_with_did.run(@app, out: out)
+      expect(@ran.last.drop(2).first).to eq("--rand-salt-file")
+      expect(@io.string).to include("packed #{out}")
+    end
+
+    it "takes the config's defined_at_boot: as defined" do
+      File.write(File.join(@app, "app.rb"), "def greet(name) = name\n")
+      pack_with_did(config("build: full\nrelease: 0.15.0\ndefined_at_boot: [count]\n")).run(@app, out: out)
+      expect(@io.string).to include("packed #{out}")
+    end
+
+    it "asks the packer nothing more when there is no ic-interface.rb" do
+      File.delete(File.join(@app, "ic-interface.rb"))
+      pack_with_did.run(@app, out: out)
+      expect(@ran.none? { _1.include?("--did") }).to be(true)
+    end
+  end
+
   it "falls back to the config's pins when the Release publishes no sums, and passes log_memory_limit" do
     cfg = config("build: full\nrelease: 0.15.0\nbase_sha256: #{sha(@base)}\npacker_sha256: #{sha(@tarball)}\nlog_memory_limit: 4096\n")
     pack(cfg).run(@app, out: File.join(@dir, "deploy/x.wasm"))

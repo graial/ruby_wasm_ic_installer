@@ -36,6 +36,9 @@ module RubyWasmIcInstaller
   #   base_sha256: '<hex>' # the Base Module's (quote it); pack writes it on first fetch
   #   packer_sha256: <hex> # the packer tarball's, likewise
   #   log_memory_limit: 256kib # passed to the packer, if set (it defaults to 64 KiB)
+  #   defined_at_boot: [icrc7_name]  # Declared Methods whose top-level method pack's
+  #                        # check can't see (define_method in a loop, say): it takes
+  #                        # them as defined, and the Base Module still checks at boot
   # For `pack` and `deploy`:
   #   packed_module: deploy/backend.wasm   # where pack writes the module, in a folder
   #                        # of its own (the packer writes canister.yaml there), and
@@ -47,7 +50,7 @@ module RubyWasmIcInstaller
     FILE = ".ruby_wasm_ic_installer.yml"
     BUILDS = %w[minimal full].freeze
     KEYS = %w[build release verify strict application ignore keep exclude env secrets stand_ins server data
-              status_visibility base_sha256 packer_sha256 log_memory_limit packed_module].freeze
+              status_visibility base_sha256 packer_sha256 log_memory_limit packed_module defined_at_boot].freeze
     SALT_FILE = "rand_salt"
     # The Installer's own paths under /data, which no Data path may be or lie in.
     RESERVED = %w[gems application setup.rb history secrets].freeze
@@ -58,7 +61,7 @@ module RubyWasmIcInstaller
 
     attr_reader :build, :release, :verify, :strict, :application, :ignore, :keep, :exclude, :path,
                 :env, :secrets, :stand_ins, :server, :data, :status_visibility, :base_sha256, :packer_sha256,
-                :log_memory_limit, :packed_module
+                :log_memory_limit, :packed_module, :defined_at_boot
 
     def self.default_path(project_root) = File.join(project_root || ".", FILE)
 
@@ -99,6 +102,7 @@ module RubyWasmIcInstaller
       @packer_sha256 = check_sha(data["packer_sha256"], "packer_sha256")
       @log_memory_limit = check_log_memory_limit(data["log_memory_limit"])
       @packed_module = check_packed_module(data["packed_module"])
+      @defined_at_boot = check_defined_at_boot(data["defined_at_boot"])
       both = @env.keys & @secrets.keys
       raise Error, "#{path}: #{both.join(', ')} is both in env: and in secrets:" unless both.empty?
     end
@@ -289,6 +293,13 @@ module RubyWasmIcInstaller
       end
 
       raise Error, "#{@path}: packed_module must be a .wasm path, relative to #{File.dirname(@path.to_s)}, not #{value.inspect}"
+    end
+
+    def check_defined_at_boot(value)
+      return [] if value.nil?
+      return value if value.is_a?(Array) && value.all? { _1.is_a?(String) && !_1.empty? }
+
+      raise Error, "#{@path}: defined_at_boot must be a list of Declared Method names, such as [icrc7_name]"
     end
 
     public

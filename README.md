@@ -345,6 +345,35 @@ Commit them: a Release whose files later change is then refused. When you
 change `build:` or `release:`, `pack` replaces its own pins; it never
 changes one you wrote.
 
+Before it packs, `pack` checks that every method `ic-interface.rb` declares
+has a top-level method in the packed code. The Base Module makes the same
+check when the module is installed, and traps if one is missing, which on
+mainnet costs a module upload. So `pack` refuses first, in the Base Module's
+words, naming every missing method:
+
+```
+ic-interface.rb declares icrc37_approve_tokens, and app.rb defines no top-level method icrc37_approve_tokens
+nothing was packed: the Base Module would trap installing this module (1 Declared Method(s) with no top-level method). ...
+```
+
+It doesn't matter who writes the method: you, a Server's `setup`, or the
+Installer's own block. The declared names are the packer's own (`--did`), so
+`http_gateway`'s two count and a Callee's methods don't. The defined names
+are read, not run: `def name` or `define_method(:name` at the start of a
+line in any packed `.rb` file. An indented `def` or a `def self.name` is not
+a top-level method, and the Base Module would trap on it too.
+
+A method defined some other way (`define_method` in a loop, say) is missed.
+List it in the config, and `pack` takes it as defined. The Base Module still
+checks it at install:
+
+```yaml
+defined_at_boot: [icrc7_name, icrc7_symbol]
+```
+
+`pack` notes an entry it doesn't need (one it found a `def` for, or one
+nothing declares), so the list doesn't hide a later mistake.
+
 `ruby_wasm_ic_installer deploy CANISTER` writes a fresh salt, then runs 
 `install` and then `icp deploy`, then `verify`. When the packed module is
 the one installed and nothing was sent, it skips the upgrade; `--force`

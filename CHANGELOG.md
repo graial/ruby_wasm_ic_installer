@@ -6,6 +6,21 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.8.1: 17 December 2026
+
+Known Releases: 0.13.0 to 0.17.0. Protocol 7, unchanged: nothing to re-run.
+
+- **`pack` refuses a Declared Method with no top-level method.** The Base
+  Module traps at install when `ic-interface.rb` declares a method that
+  `app.rb` doesn't define. `pack` now checks this before packing and names
+  every missing method in the Base Module's own words, with how to fix it.
+  The declared names come from the packer's `--did`. The defined names are
+  the `def name` and `define_method(:name` lines at the start of a line in
+  the packed `.rb` files.
+- **`defined_at_boot:`** in the config lists methods defined in a way the
+  check can't read. `pack` takes them as defined, and notes an entry it
+  doesn't need.
+
 ## 0.8.0: 13 December 2026
 
 Known Releases: 0.13.0 to 0.17.0. **Protocol 7**: re-run `setup`, pack and

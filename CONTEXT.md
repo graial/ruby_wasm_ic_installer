@@ -60,6 +60,13 @@ Stopping an install, before anything is sent, because of a gem the canister cann
 **Application**:
 What ruby_wasm_builder's packer packs into a module under `/app`, with `app.rb` as its entry point. It is there before anything is installed.
 
+**Declared Method**:
+A method the Application's `ic-interface.rb` declares, as the packer's `--did` lists it: `http_gateway`'s two included, a Callee's methods not. The Base Module needs a **top-level method** of the same name for each (a private method of `Object`, which a `def` at the start of a line in a loaded file defines), and traps at install without one.
+_Avoid_: endpoint, handler (a Server's word)
+
+**Defined at boot**:
+Said of a Declared Method the developer lists in `defined_at_boot:` because its top-level method is defined in a way `pack` can't read. `pack` takes it as defined; the Base Module still checks it.
+
 **Installed Application**:
 One folder of the icp project, outside the Application's folder, that the Installer sends whole into `/data` instead of the packer packing it, and that the Application loads at boot, as it loads its installed gems. For Rails it is the Rails root.
 _Avoid_: app files, installed app

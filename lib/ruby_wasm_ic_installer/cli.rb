@@ -39,7 +39,8 @@ module RubyWasmIcInstaller
                app.rb, vendor/ruby_wasm_ic_installer/, boot_manifest.rb)
       pack     compiles the Boot Manifest into the Application (boot_manifest.rb),
                fetches the config's Build and Release's Base Module and packer, checks
-               their sha256s, and packs; --fetch fetches and checks only; --did writes
+               their sha256s, checks each Declared Method has a top-level method, and
+               packs; --fetch fetches and checks only; --did writes
                the Committed interface (ic-interface.did) only
       deploy   writes a fresh salt, then installs and deploys in the order that spends
                the fewest upgrades, then verifies; no upgrade at all when the packed

@@ -68,7 +68,8 @@ module RubyWasmIcInstaller
     end
 
     # The whole pack: the Boot Manifest compiled, the salt file there, the
-    # Release's files fetched and checked, the packer run.
+    # Release's files fetched and checked, every Declared Method found to
+    # have a top-level method, the packer run.
     def run(app_dir, out:)
       app_dir = application!(app_dir)
       manifest = BootManifest.new(@config)
@@ -77,6 +78,7 @@ module RubyWasmIcInstaller
       out = File.expand_path(out)
       salt = salt!(@config.salt_file(out))
       base, packer = fetch
+      declared_methods!(app_dir, packer)
       rel_salt = Pathname(salt).relative_path_from(Pathname(File.dirname(out))).to_s
       packer!(packer, "--rand-salt-file", rel_salt,
               *(@config.log_memory_limit ? ["--log-memory-limit", @config.log_memory_limit.to_s] : []),
@@ -98,6 +100,16 @@ module RubyWasmIcInstaller
     end
 
     private
+
+    # Every Declared Method has a top-level method, or nothing is packed
+    # (DeclaredMethods, ADR 0005). The declared names are the packer's own
+    # --did; with no ic-interface.rb there is nothing to check.
+    def declared_methods!(app_dir, packer)
+      return unless File.file?(File.join(app_dir, "ic-interface.rb"))
+
+      did = packer!(packer, "--did", app_dir, quiet: true)
+      DeclaredMethods.new(app_dir, did, defined_at_boot: @config.defined_at_boot).check!(@io)
+    end
 
     def build
       @config.build or raise Refused, "pack needs build: in #{Config::FILE}: it is the only pin of the Build"
