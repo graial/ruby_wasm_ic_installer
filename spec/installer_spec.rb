@@ -57,6 +57,42 @@ RSpec.describe RubyWasmIcInstaller::Installer do
                                               "installed: rack-3.1.8, roda-3.109.0, ruby_wasm_ic_minimal-0.1.5"])
   end
 
+  describe "the canister's cycles" do
+    def status(cycles) = RubyWasmIcInstaller::Cycles::Status.new(cycles: cycles, idle_cycles_burned_per_day: 86_400_000,
+                                                                 freezing_threshold: 1_000_000)
+
+    it "refuses before the first call when the balance can't pay for every call and keep the freezing reserve" do
+      @canister.cycles_status = status(1_000_000_000)
+      expect { @installer.install(lock) }
+        .to raise_error(described_class::Refused, /refused: nothing was sent: the canister is [\d_]+ cycles short of this install: top it up by at least [\d_]+ cycles \(icp canister top-up <canister> --amount \d+\), or pass --no-cycles-check/)
+      expect(@canister.calls.map(&:first).uniq).to eq(["installed"])
+    end
+
+    it "sends when the balance covers the estimate and the reserve, and says so" do
+      @canister.cycles_status = status(100_000_000_000)
+      report = @installer.install(lock)
+      expect(report).to include(match(/\Acycles: the canister has 100_000_000_000; this install's calls cost about [\d_]+ \(\d+ calls, [\d_]+ bytes\), and 1_000_000_000 must stay above its freezing threshold\z/))
+      expect(installed[:gems]).to eq(%w[rack-3.1.8 roda-3.109.0 ruby_wasm_ic_minimal-0.1.5])
+    end
+
+    it "only warns in a dry run, and is skipped with --no-cycles-check" do
+      @canister.cycles_status = status(1_000_000_000)
+      expect(@installer.install(lock, dry_run: true))
+        .to include(match(/\Awarning: install would be refused: the canister is [\d_]+ cycles short/))
+      unchecked = described_class.new(runner: @canister, flags: { cycles_check: false },
+                                      gem_files: RubyWasmIcInstaller::GemFiles.new(cache: File.join(@canister.dir, "../cache"),
+                                                                                    fetcher: @factory.fetcher))
+      expect(unchecked.install(lock).grep(/cycles/)).to eq([])
+      expect(installed[:gems]).to eq(%w[rack-3.1.8 roda-3.109.0 ruby_wasm_ic_minimal-0.1.5])
+    end
+
+    it "goes on, saying so, when the balance can't be read, and doesn't check a run that sends no files" do
+      expect(@installer.install(lock)).to include(match(/\Acycles: not checked: icp canister status gave no balance/))
+      @canister.cycles_status = status(0)
+      expect(@installer.install(lock).grep(/cycles/)).to eq([])
+    end
+  end
+
   it "sends nothing the second time" do
     @installer.install(lock)
     calls = @canister.calls.size

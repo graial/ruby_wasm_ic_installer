@@ -126,6 +126,29 @@ RSpec.describe RubyWasmIcInstaller::Runner do
     end
   end
 
+  describe "cycles_status" do
+    let(:json) do
+      '{"id":"x","status":"Running","settings":{"freezing_threshold":"2_592_000"},"module_hash":null,' \
+        '"cycles":"3_100_000_000_000","reserved_cycles":"0","idle_cycles_burned_per_day":"86_400_000"}'
+    end
+
+    it "reads the balance, the idle burn and the freezing threshold from icp canister status --json" do
+      seen = nil
+      s = described_class.new(canister: "app", icp_args: ["-e", "ic"], spawn: ->(*argv) { (seen = argv) && [json, "", ok] })
+                         .cycles_status
+      expect(s.to_h).to eq(cycles: 3_100_000_000_000, idle_cycles_burned_per_day: 86_400_000,
+                           freezing_threshold: 2_592_000)
+      expect(seen).to eq(%w[icp canister status app --json -e ic])
+    end
+
+    it "is nil when icp fails (not a controller), says something else, or leaves a figure out" do
+      expect(described_class.new(canister: "a", spawn: ->(*) { ["", "not a controller", bad] }).cycles_status).to be_nil
+      expect(described_class.new(canister: "a", spawn: ->(*) { ["not json", "", ok] }).cycles_status).to be_nil
+      expect(described_class.new(canister: "a", spawn: ->(*) { ['{"id":"x","module_hash":null}', "", ok] }).cycles_status)
+        .to be_nil
+    end
+  end
+
   it "passes --cycles to a deploy that creates" do
     seen = nil
     r = described_class.new(canister: "app", spawn: ->(*argv) { (seen = argv) && ["", "", ok] })

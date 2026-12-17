@@ -103,6 +103,26 @@ module RubyWasmIcInstaller
       nil
     end
 
+    # The canister's balance as `icp canister status --json` reports it
+    # (Cycles::Status), or nil when icp can't say: only a controller may
+    # read it, unless the canister's status is public.
+    def cycles_status
+      out, _err, status = utf8(*@spawn.call(@icp, "canister", "status", @canister, "--json", *@icp_args))
+      return nil unless status.success?
+
+      json = JSON.parse(out)
+      json = json.first if json.is_a?(Array)
+      return nil unless json.is_a?(Hash)
+
+      values = [json["cycles"], json["idle_cycles_burned_per_day"], json.dig("settings", "freezing_threshold")]
+                 .map { Cycles.parse(_1) }
+      return nil if values.any?(&:nil?)
+
+      Cycles::Status.new(cycles: values[0], idle_cycles_burned_per_day: values[1], freezing_threshold: values[2])
+    rescue JSON::ParserError
+      nil
+    end
+
     private
 
     # icp-cli writes UTF-8, which a US-ASCII locale would mis-tag.

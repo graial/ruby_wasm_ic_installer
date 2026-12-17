@@ -61,6 +61,8 @@ module RubyWasmIcInstaller
         --release VERSION       the target Release, likewise
         --strict                refuse, not warn, when a linked gem's locked version is not the one the
                                 Build links, or when the target is assumed (or strict: true in the config)
+        --no-cycles-check       send even when the canister's balance looks too low for the whole
+                                install (install reads it with icp canister status and refuses first)
         --config PATH           the config file (default: #{Config::FILE} in the project root)
         --budget BYTES          the largest batch, in bytes of Candid (default: #{Plan::DEFAULT_BUDGET})
         --out WASM              where pack writes the module (else the config's packed_module)
@@ -140,6 +142,7 @@ module RubyWasmIcInstaller
         o.on("--release VERSION") { opts[:flags][:release] = Config.check_release(_1, "--release") }
         o.on("--config PATH") { opts[:config] = _1 }
         o.on("--strict") { opts[:flags][:strict] = true }
+        o.on("--no-cycles-check") { opts[:flags][:cycles_check] = false }
         o.on("--check") { opts[:check] = true }
         o.on("--icp PATH") { opts[:icp] = _1 }
         o.on("--cache DIR") { opts[:cache] = _1 }

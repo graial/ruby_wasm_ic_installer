@@ -6,6 +6,30 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.8.2: 17 December 2026
+
+Known Releases: 0.13.0 to 0.17.2. Protocol 7, unchanged: nothing to re-run.
+
+- **ruby_wasm_builder 0.17.1 and 0.17.2 are Known Releases.** 0.17.1 is
+  0.17.0's Ruby 3.3.3 and tables. 0.17.2 carries Ruby 3.3.14 on both
+  Builds, and four of `full`'s linked gems move: `cgi` 0.4.2, `json` 2.7.2,
+  `openssl` 3.2.4, `zlib` 3.1.2. The 26 linked names, Prism 0.19.0 and the
+  encodings are unchanged.
+- **The linked tables are keyed by Ruby.** Each Known Release maps to the
+  Ruby it carries, and the linked names and versions are looked up by that
+  Ruby, so a locked `json 2.7.1` warns on 0.17.2 and not on 0.17.1. With no
+  target Release, a version is checked against every Ruby the tables know:
+  a version none of them links warns, and one only some link gets a note
+  that names each, asking you to declare `release:`.
+- **`install` checks the canister's cycles before its first call.** It
+  reads the balance, the idle burn and the freezing threshold with
+  `icp canister status --json`, and estimates what the plan's calls cost
+  (IC fees for a 13-node subnet, plus a generous instruction allowance).
+  When the balance can't cover that and the freezing reserve, it refuses
+  with nothing sent and says how much to top up. A `--dry-run` warns
+  instead. When the balance can't be read (not a controller) it says so and
+  sends. `--no-cycles-check` skips the check.
+
 ## 0.8.1: 17 December 2026
 
 Known Releases: 0.13.0 to 0.17.0. Protocol 7, unchanged: nothing to re-run.

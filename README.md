@@ -438,9 +438,9 @@ one; the Installer keeps no state of its own, so a move from one Build or
 Release to another shows as a **transition** line until the canister has been
 upgraded.
 
-**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.17.0,
+**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.17.2,
 which `status` shows. A target Release before 0.13.0 is an error. One newer
-than 0.17.0 installs with a `warning:` that this gem's tables may be out of
+than 0.17.2 installs with a `warning:` that this gem's tables may be out of
 date, which `--strict` turns into a refusal. The Installer's own version
 number says nothing about which Releases it knows.
 
@@ -452,12 +452,16 @@ On the target, `install` and `status`:
 - refuse a gem version known to refuse the target (`ruby_wasm_ic_minimal`
   before 0.1.5 on `minimal`). `install` checks the lock;
   `status` checks what the pending and running setups would load.
-- refuse a locked **built-in gem**: Ruby 3.3.3 has Prism 0.19.0 built in, on
+- refuse a locked **built-in gem**: Ruby 3.3 (3.3.3 and 3.3.14) has Prism 0.19.0 built in, on
   both Builds, and `require "prism"` loads it; the lock's `prism`, a
   different gem with a C extension, can't replace it.
 - refuse any other compiled gem: add it to ruby_wasm_builder, not here.
 
 The tables behind this are in this gem (`Rules`); a new row is a release.
+They are keyed by the Ruby a Release carries: 3.3.3 from 0.13.0 to 0.17.1,
+3.3.14 on 0.17.2. When the target has no Release (none declared, and the
+canister doesn't report one), the Installer checks against every Ruby it
+knows, and a linked version that differs between them names both.
 
 ### Linked gems on `full`
 
@@ -468,7 +472,7 @@ The tables behind this are in this gem (`Rules`); a new row is a release.
 `rbconfig/sizeof`, `ripper`, `stringio`, `strscan`, `zlib`. Each maps to a
 gem by its first segment (`json/ext/parser` to `json`), and `date_core` to
 `date`; a locked gem of one of those names is skipped. Its Ruby half (`json.rb`,
-`psych.rb` …) is Ruby 3.3.3's, shipped in the module.
+`psych.rb` …) is the module's own Ruby's, shipped in the module.
 
 Where the list comes from: the canister reports it (`IC::LINKED_EXTENSIONS`,
 from builder 0.14.0) when it already runs the target's Build and Release, and
@@ -477,19 +481,35 @@ gem's table. Otherwise, and that is the usual case when you send gems first,
 the canister runs the old module, so the Installer uses its table.
 
 **What loads is the module's version, not the lock's.** Skipping a locked
-`json 2.9.1` gives the Application the `json` Ruby 3.3.3 ships, 2.7.1, and
-`install` says so:
+`json 2.9.1` on 0.17.1 gives the Application the `json` Ruby 3.3.3 ships,
+2.7.1, and `install` says so:
 
 ```
 warning: json-2.9.1 is locked; full links json 2.7.1, which is what will load
 note: monitor-0.3.0 is locked; full carries monitor as part of Ruby 3.3.3, not as a gem
 ```
 
-The versions mirrored are ruby_wasm_builder's, from Ruby 3.3.3's default
-gemspecs: `bigdecimal` 3.1.5, `cgi` 0.4.1, `date` 3.3.4, `digest` 3.1.1,
-`etc` 1.4.3, `fcntl` 1.1.0, `json` 2.7.1, `nkf` 0.1.3, `openssl` 3.2.0,
-`pathname` 0.3.0, `psych` 5.1.2, `stringio` 3.1.1, `strscan` 3.0.9, `zlib`
-3.1.1. `monitor`, `objspace`, `coverage`, `ripper`, `continuation` and
+The versions mirrored are ruby_wasm_builder's, from each Ruby's default
+gemspecs:
+
+| gem | Ruby 3.3.3 (0.13.0 to 0.17.1) | Ruby 3.3.14 (0.17.2) |
+| --- | --- | --- |
+| `bigdecimal` | 3.1.5 | 3.1.5 |
+| `cgi` | 0.4.1 | 0.4.2 |
+| `date` | 3.3.4 | 3.3.4 |
+| `digest` | 3.1.1 | 3.1.1 |
+| `etc` | 1.4.3 | 1.4.3 |
+| `fcntl` | 1.1.0 | 1.1.0 |
+| `json` | 2.7.1 | 2.7.2 |
+| `nkf` | 0.1.3 | 0.1.3 |
+| `openssl` | 3.2.0 | 3.2.4 |
+| `pathname` | 0.3.0 | 0.3.0 |
+| `psych` | 5.1.2 | 5.1.2 |
+| `stringio` | 3.1.1 | 3.1.1 |
+| `strscan` | 3.0.9 | 3.0.9 |
+| `zlib` | 3.1.1 | 3.1.2 |
+
+`monitor`, `objspace`, `coverage`, `ripper`, `continuation` and
 `rbconfig` are part of Ruby there, not gems: a lock that pins one gets a
 `note:`, as does a linked gem the canister reports that this table lacks.
 
@@ -513,6 +533,30 @@ The canister keeps each complete version's sums in `/data/sums/`. When `install`
 differs from what the lock would send now, it prints a `note:` and keeps it
 as it is: another Installer version may have prepared it differently (a
 rewritten magic comment, say), or it changed.
+
+## The canister's cycles
+
+Every `install_put` and `install_commit` is an ingress message the canister
+pays for when it arrives. A canister that runs out partway is left with the
+calls before paid for and a half-sent version in `.partial`. From 0.8.2,
+before its first call, `install` reads the canister's balance with
+`icp canister status --json`. If that balance can't pay for every call and
+still keep what its freezing threshold needs, `install` refuses (exit 2,
+nothing sent) and says by how much to top up:
+
+```
+cycles: the canister has 40_000_000_000; this install's calls cost about 51_286_800_000 (14 calls, 20_200_000 bytes), and 2_592_000_000 must stay above its freezing threshold
+refused: nothing was sent: the canister is 13_878_800_000 cycles short of this install: top it up by at least 13_878_800_000 cycles (icp canister top-up <canister> --amount 13878800000), or pass --no-cycles-check
+```
+
+The estimate uses the IC's fees for a 13-node application subnet: 5,000,000
+per update message, 1,200,000 per ingress message and 2,000 per byte. It adds
+a generous allowance for the canister half's work, 500 instructions per byte
+and 50,000,000 per call, so it errs high. A `--dry-run` reports the same
+estimate and warns instead of refusing. Only a controller can read the
+balance. When `icp canister status` gives none, `install` says it didn't check
+and sends. A run that sends no files isn't checked. `--no-cycles-check` skips
+the check.
 
 ## Verifying a boot
 
@@ -632,6 +676,9 @@ target refuses.
 - **Gems from a gem server only;** a `git` or `path` source in the lock is
   refused.
 - **A single file larger than one call** (about 2 MB) cannot be sent.
+- **The cycles estimate assumes a 13-node subnet.** On a larger subnet the
+  fees scale with the node count (a 34-node subnet costs about 2.6 times as
+  much). An estimate that's too low can still leave an install half-sent.
 - **ruby_wasm_builder 0.13.0 or later.** For an older Base Module, use
   ruby_wasm_ic_installer 0.3.x.
 - **The encoding check runs on your machine's Ruby,** which knows the same
@@ -673,7 +720,7 @@ is held byte for byte to what `@dfinity/didc` encodes for the same values
 (`spec/fixtures/didc-vectors.json`).
 
 `rake e2e` needs `E2E_BASE` (a published Base Module, 0.13.0 or later; 0.17.0
-for the checks on arrival, which it then asserts) and
+or later for the checks on arrival, which it then asserts) and
 `E2E_PACKER` (that Release's unpacked packer), icp-cli as `icp` or `E2E_ICP`,
 and rubygems.org. It runs `setup` on a Roda Application, packs and deploys it,
 installs Rack, Roda and the two `ruby_wasm_ic` gems from a real lock, upgrades,

@@ -30,6 +30,10 @@ class InMemoryCanister
   # What `icp canister status` reports as the installed module's hash (hex), or nil.
   attr_accessor :module_hash
 
+  # What `icp canister status` reports of the balance (Cycles::Status), or
+  # nil, as when the caller is not a controller.
+  attr_accessor :cycles_status
+
   def protocol_one! = @protocol = 1
   def protocol_two! = @protocol = 2
   def protocol_three! = @protocol = 3

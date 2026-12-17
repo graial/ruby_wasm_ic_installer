@@ -93,6 +93,7 @@ module RubyWasmIcInstaller
       report << "application unchanged: #{app.digest}" if app && !plan.sent.include?(app)
       report.concat(differs_lines(i, [app, *prepared].compact - plan.sent))
       report.concat(check_lines(i)) if plan.sent.any?
+      cycles!(plan, report, dry_run)
       plan.sent.each do |unit|
         label = unit.equal?(app) ? "application #{app.digest}" : unit.name_version
         report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
@@ -266,6 +267,25 @@ module RubyWasmIcInstaller
                                  : "the setup file is unchanged")
     end
 
+    # Refuses, before the first call, a plan the canister can't pay for
+    # (Cycles). Only a plan that sends files: a lone install_commit costs a
+    # few million cycles. A dry run reports what a real run would refuse.
+    def cycles!(plan, report, dry_run)
+      return if plan.sent.empty? || @flags[:cycles_check] == false
+      return report << "cycles: not checked (the runner can't read a balance)" unless @runner.respond_to?(:cycles_status)
+
+      lines, short = Cycles.check(@runner.cycles_status, plan.steps)
+      report.concat(lines)
+      return if short.zero?
+
+      top_up = "top it up by at least #{Cycles.fmt(short)} cycles (icp canister top-up <canister> --amount #{short}), " \
+               "or pass --no-cycles-check"
+      return report << "warning: install would be refused: the canister is #{Cycles.fmt(short)} cycles short: #{top_up}" if dry_run
+
+      raise Refused, (report + ["refused: nothing was sent: the canister is #{Cycles.fmt(short)} cycles short " \
+                                "of this install: #{top_up}"]).join("\n")
+    end
+
     # Deploys the project as an upgrade, then checks the boot.
     def upgrade!(report)
       report << "call icp deploy --mode upgrade"
@@ -331,18 +351,23 @@ module RubyWasmIcInstaller
 
     # [warnings, notes] for the skipped linked gems: a locked version other
     # than the one the Build links, a gem the Build has as part of Ruby, or
-    # one this gem does not mirror.
+    # one this gem does not mirror. When the target's Release doesn't say its
+    # Ruby, a version is checked against each Ruby the tables know.
     def linked_versions(target, skipped, linked_gems)
       warnings = []
       notes = []
       skipped.select { linked_gems.include?(_1.name) }.each do |g|
-        have = Rules.linked_version(target.build, g.name)
+        have = Rules.linked_versions(target, g.name)
         if Rules.part_of_ruby?(g.name)
-          notes << "#{g.name_version} is locked; #{target.build} carries #{g.name} as part of Ruby 3.3.3, not as a gem"
-        elsif have.nil?
+          notes << "#{g.name_version} is locked; #{target.build} carries #{g.name} as part of Ruby " \
+                   "#{Rules.ruby_of(target.release) || '3.3'}, not as a gem"
+        elsif have.empty?
           notes << "#{g.name_version} is locked; #{target.build} links #{g.name}, a version this Installer does not mirror"
-        elsif have != g.version
-          warnings << "#{g.name_version} is locked; #{target.build} links #{g.name} #{have}, which is what will load"
+        elsif have.size == 1 && have != [g.version]
+          warnings << "#{g.name_version} is locked; #{target.build} links #{g.name} #{have.first}, which is what will load"
+        elsif have.size > 1
+          by_release = "#{target.build} links #{g.name} #{have.join(' or ')}, by Release: declare release: to know which"
+          (have.include?(g.version) ? notes : warnings) << "#{g.name_version} is locked; #{by_release}"
         end
       end
       [warnings, notes]

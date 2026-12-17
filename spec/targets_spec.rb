@@ -65,7 +65,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       %w[minimal full].each do |b|
         c = config("build: #{b}\nrelease: 0.15.0\n")
         expect { build(config: c).install(lockfile(%w[rack 3.1.8], %w[prism 2.1.0])) }
-          .to raise_error(described_class::Refused, /prism-2.1.0: Ruby 3.3.3 has Prism 0.19.0 built in, which `require "prism"` loads/)
+          .to raise_error(described_class::Refused, /prism-2.1.0: Ruby 3.3 has Prism 0.19.0 built in, which `require "prism"` loads/)
       end
       expect(@canister.calls.map(&:first).uniq).to eq(["installed"])
       expect(@factory.fetched).to eq([])
@@ -130,6 +130,26 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect(report.grep(/drift/)).to eq([])
     end
 
+    it "mirrors 0.17.2's versions (Ruby 3.3.14): json 2.7.2 loads there, 2.7.1 before" do
+      lock = lockfile(%w[json 2.7.1], %w[zlib 3.1.2], %w[monitor 0.3.0])
+      report = build(config: config("build: full\nrelease: 0.17.2\n")).install(lock)
+      expect(report).to include("warning: json-2.7.1 is locked; full links json 2.7.2, which is what will load",
+                                "note: monitor-0.3.0 is locked; full carries monitor as part of Ruby 3.3.14, not as a gem")
+      expect(report.grep(/zlib/)).to eq(["skip zlib-3.1.2: linked into the full module, so it is not sent"])
+      expect(build(config: config("build: full\nrelease: 0.17.1\n")).install(lock))
+        .to include("warning: zlib-3.1.2 is locked; full links zlib 3.1.1, which is what will load")
+    end
+
+    it "names each Ruby's version when the Release doesn't say which, warning only of a version none links" do
+      @factory.build("zlib", "3.1.2", { "ext/zlib/extconf.rb" => "", "lib/zlib.rb" => "" }, extensions: ["ext/zlib/extconf.rb"])
+      report = build(config: config("build: full\n")).install(lockfile(%w[json 2.9.1], %w[zlib 3.1.2], %w[date 3.3.4]))
+      expect(report).to include("warning: json-2.9.1 is locked; full links json 2.7.1 or 2.7.2, by Release: " \
+                                "declare release: to know which",
+                                "note: zlib-3.1.2 is locked; full links zlib 3.1.1 or 3.1.2, by Release: " \
+                                "declare release: to know which")
+      expect(report.grep(/date/)).to eq(["skip date-3.3.4: linked into the full module, so it is not sent"])
+    end
+
     it "takes a dry run's module (release 0.0.0) as no Release: no transition, but its list counts on its Build" do
       @canister.build = "full"
       @canister.release = "0.0.0"
@@ -154,7 +174,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
 
     it "warns of a target Release newer than it knows, and installs" do
       report = build(config: config("build: minimal\nrelease: 0.18.0\n")).install(lockfile(%w[rack 3.1.8]))
-      expect(report).to include("warning: release 0.18.0 is newer than this Installer knows (0.17.0 at most): " \
+      expect(report).to include("warning: release 0.18.0 is newer than this Installer knows (0.17.2 at most): " \
                                 "its tables may be out of date",
                                 match(/\Asend rack-3.1.8/))
     end
@@ -167,13 +187,13 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     end
 
     it "are shown by status, with the warning when the target is newer" do
-      expect(build.status).to include("known releases: 0.13.0 to 0.17.0 (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
+      expect(build.status).to include("known releases: 0.13.0 to 0.17.2 (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
       expect(build(config: config("build: minimal\nrelease: 0.18.0\n")).status)
         .to include(match(/\Awarning: release 0.18.0 is newer than this Installer knows/))
     end
 
     it "warns of nothing for a Release it knows" do
-      %w[0.13.0 0.14.0 0.15.0 0.16.0 0.17.0].each do |r|
+      %w[0.13.0 0.14.0 0.15.0 0.16.0 0.17.0 0.17.1 0.17.2].each do |r|
         expect(build(config: config("build: minimal\nrelease: #{r}\n")).install(lockfile(%w[rack 3.1.8])).grep(/newer than/))
           .to eq([])
       end
