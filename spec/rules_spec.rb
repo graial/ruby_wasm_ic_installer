@@ -90,7 +90,11 @@ RSpec.describe RubyWasmIcInstaller::Rules do
       expect(r.part_of_ruby?(on, "cgi")).to be(true) # cgi/escape has no gem on 4.0
       expect(r.part_of_ruby?(on, "pathname")).to be(true)
       expect(r.part_of_ruby?(on, "ripper")).to be(false)
-      expect(r.core(on)).to eq(["pathname"])
+      expect(r.core(on)).to eq(%w[pathname set])
+      expect(r.partly_linked(on)).to eq("cgi" => ["cgi/escape"])
+      expect(r.partly_linked(target("minimal", "0.18.0", ruby: "4.0"))).to eq({})
+      expect(r.partly_linked(target("full", "0.18.0", ruby: "3.3"))).to eq({})
+      expect(r.partly_linked(target("full", "0.18.0"))).to eq({})
       expect(r.ruby_label(on)).to eq("4.0.10")
     end
 

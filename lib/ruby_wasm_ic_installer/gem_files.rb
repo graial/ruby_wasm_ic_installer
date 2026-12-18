@@ -26,12 +26,15 @@ module RubyWasmIcInstaller
       @fetcher = fetcher || method(:gem_fetch)
     end
 
-    def prepare(locked)
+    # `leave_out_extension`: a partly linked gem (Rules::PARTLY_LINKED), whose
+    # extension the target links: only its require_paths are sent, as always,
+    # and its extension is not refused.
+    def prepare(locked, leave_out_extension: false)
       path = fetch(locked)
       check_sum!(locked, path)
       package = ::Gem::Package.new(path)
       spec = package.spec
-      check_spec!(locked, spec)
+      check_spec!(locked, spec, leave_out_extension)
       files = read_files(package, spec, locked)
       paths = spec.require_paths.select { |rp| files.keys.any? { _1.start_with?("#{rp}/") } }
       raise Refused, "#{locked.name_version} has no files under #{spec.require_paths.join(', ')}" if paths.empty?
@@ -96,12 +99,12 @@ module RubyWasmIcInstaller
       raise Refused, "#{locked.name_version}.gem has sha256 #{have}, and the lock says #{locked.sha256}"
     end
 
-    def check_spec!(locked, spec)
+    def check_spec!(locked, spec, leave_out_extension = false)
       unless spec.platform.to_s == "ruby"
         raise Refused, "#{locked.name_version} was fetched for #{spec.platform}, not ruby: only pure-Ruby gems " \
                        "can be installed into a canister"
       end
-      return if spec.extensions.empty?
+      return if spec.extensions.empty? || leave_out_extension
 
       raise Refused, "#{locked.name_version} has a C extension (#{spec.extensions.join(', ')}): only pure-Ruby " \
                      "gems can be installed into a canister, which cannot load compiled code; a compiled gem has to " \

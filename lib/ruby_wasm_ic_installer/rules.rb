@@ -59,16 +59,26 @@ module RubyWasmIcInstaller
     GEM_OF = { "date_core" => "date" }.freeze
 
     # Gems each Ruby has as part of Ruby, with no gemspec: the linked names
-    # with no gem, and on 4.0 `pathname`, which is core there. A locked gem of
+    # with no gem, and on 4.0 `pathname` and `set`, which are core there. A locked gem of
     # one of these names gets a note, never a warning.
     PART_OF_RUBY = {
       "3.3" => %w[continuation coverage monitor objspace rbconfig ripper],
-      "4.0" => %w[cgi continuation coverage monitor objspace rbconfig pathname]
+      "4.0" => %w[cgi continuation coverage monitor objspace rbconfig pathname set]
     }.freeze
 
     # Gems a Ruby has as part of itself that no Build links as an extension:
     # `require` finds them on every Build, so a locked one is not sent.
-    CORE = { "3.3" => [], "4.0" => %w[pathname] }.freeze
+    # `Set` is core in 4.0 as `Pathname` is (the builder's note on the 0.18.0
+    # release): a locked `set` would redefine it, so it isn't sent.
+    CORE = { "3.3" => [], "4.0" => %w[pathname set] }.freeze
+
+    # Partly linked gems: the target links the gem's C extension but ships
+    # only a stub of its Ruby library, so the gem's Ruby files are sent and
+    # its extension left out, and its `lib` (before the Shipped library on the
+    # load path) shadows the stub. On 4.0 `cgi.rb` only requires `cgi/escape`
+    # (the builder's note on the 0.18.0 release): no `CGI.new`, no
+    # `CGI::Cookie`. On 3.3 the whole library ships, so `cgi` is skipped.
+    PARTLY_LINKED = { "3.3" => {}, "4.0" => { "cgi" => %w[cgi/escape] } }.freeze
 
     # Built-in gems: compiled into the Ruby both Builds carry, not linked as
     # an extension, so `require` finds them with nothing sent. A locked
@@ -230,6 +240,16 @@ module RubyWasmIcInstaller
 
       v = ::Gem::Version.new(release)
       v > NEWEST_KNOWN || series_of(release).size > 1
+    end
+
+    # The partly linked gems of a target whose names link their extensions:
+    # gem => its extension's require names. Only those every Ruby the target
+    # may carry has, so 0.18.0 without ruby: keeps skipping `cgi`.
+    def partly_linked(target, names = linked(target))
+      tables = serieses(target).map { PARTLY_LINKED.fetch(_1, {}) }
+      return {} if tables.empty?
+
+      tables.reduce { |a, b| a.slice(*b.keys) }.select { |_, exts| (exts - names).empty? }
     end
 
     def record_of(target) = target.respond_to?(:record) ? target.record : nil

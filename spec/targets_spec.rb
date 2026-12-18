@@ -539,6 +539,27 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect(@factory.fetched).to contain_exactly("rack-3.1.8", "haml_like-1.0.0")
     end
 
+    # The builder's note on the 0.18.0 release: 4.0's cgi.rb is a stub that
+    # requires cgi/escape, and Set is core.
+    it "sends cgi on 4.0 full without its extension, so its cgi.rb shadows the stub, and skips set" do
+      @factory.build("cgi", "0.4.2", { "lib/cgi.rb" => "class CGI; end\n", "lib/cgi/util.rb" => "require 'cgi/escape'\n",
+                                       "ext/cgi/escape/extconf.rb" => "" }, extensions: ["ext/cgi/escape/extconf.rb"])
+      @factory.build("set", "1.1.1", "lib/set.rb" => "class Set; end\n")
+      lock = lockfile(%w[cgi 0.4.2], %w[set 1.1.1])
+      report = build(config: four).install(lock)
+      expect(report).to include(
+        "note: cgi-0.4.2 is sent without its extension: full on Ruby 4.0.10 links cgi/escape but ships only a stub " \
+        "of cgi, which the gem's own files shadow",
+        "skip set-1.1.1: part of Ruby 4.0.10, so it is not sent",
+        match(/\Asend cgi-0.4.2 \(2 files/)
+      )
+      expect(installed[:gems]).to include("cgi-0.4.2")
+      expect(build(config: config("build: full\nrelease: 0.18.0\nruby: 3.3\n")).install(lock, dry_run: true))
+        .to include("skip cgi-0.4.2: linked into the full module, so it is not sent")
+      expect { build(config: config("build: minimal\nrelease: 0.18.0\nruby: 4.0\n")).install(lockfile(%w[cgi 0.4.2])) }
+        .to raise_error(RubyWasmIcInstaller::GemFiles::Refused, /cgi-0.4.2 has a C extension/)
+    end
+
     it "doesn't report ripper on 3.3 full, which links it, nor refuse it under --strict on 4.0" do
       lock = lockfile(%w[haml_like 1.0.0])
       expect(build(config: config("build: full\nrelease: 0.18.0\nruby: 3.3\n")).install(lock).grep(/unlinked/)).to eq([])

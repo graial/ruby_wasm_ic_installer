@@ -6,7 +6,23 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
-## 0.9.2: unreleased
+## 0.9.3: unreleased
+
+Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
+
+From the builder's note on the 0.18.0 release, whose four modules' Module
+records agree with this gem's rows.
+
+- **`cgi` on Ruby 4.0 is sent, without its extension.** 4.0's `cgi.rb` is a
+  stub that loads only `cgi/escape`: no `CGI.new`, `CGI::Cookie` or
+  `CGI::Session`. A locked `cgi` on 4.0 `full` now sends its Ruby files and
+  leaves out its extension, which the module links, and its `cgi.rb` comes
+  before the stub on the load path. On 3.3 it is skipped as before, and on
+  4.0 `minimal`, which links no `cgi/escape`, it is refused as compiled.
+- **`set` is part of Ruby 4.0**, as `pathname` is: a locked `set` is skipped
+  there.
+
+## 0.9.2: 18 December 2026
 
 Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
 

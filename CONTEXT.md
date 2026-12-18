@@ -41,6 +41,10 @@ A Target that differs from the Build, Release or Ruby series the canister runs n
 A C extension compiled into a Build's module, named by its require name (`json/ext/parser`, `date_core`). A gem whose name a linked extension maps to is a **linked gem**.
 _Avoid_: built-in, bundled extension
 
+**Partly linked gem**:
+A linked gem whose Ruby library the target doesn't carry, only a stub that loads the Linked extension (`cgi` on Ruby 4.0, whose `cgi.rb` loads only `cgi/escape`). Its Ruby files are sent and its extension is left out, so its own library shadows the stub.
+_Avoid_: half-linked, stub gem
+
 **Built-in gem**:
 A gem whose code is compiled into the Ruby a Build carries, not linked in as an extension, such as Prism 0.19.0. `require` finds it, but a locked version of the gem with a C extension is still refused, because it is a different gem from the one that would load.
 _Avoid_: bundled gem, default gem (Ruby's own words for other things)

@@ -521,8 +521,13 @@ gem by its first segment (`json/ext/parser` to `json`), and `date_core` to
 
 `full` on Ruby 4.0 (0.18.0 on) links 23: the same but `nkf`, `pathname`
 and `ripper`. `pathname` is part of Ruby 4.0 itself, so a locked
-`pathname` is skipped there too ("part of Ruby 4.0.10"). `cgi/escape` has no
-gem on 4.0, so a locked `cgi` gets a note, as `monitor` does. Its Ruby half (`json.rb`,
+`pathname` and `set` are skipped there too ("part of Ruby 4.0.10"). 4.0's
+`cgi.rb` is a stub that loads only `cgi/escape` (no `CGI.new`, `CGI::Cookie`
+or `CGI::Session`), so on 4.0 `full` a locked `cgi` is a **partly linked
+gem**: its Ruby files are sent and its extension left out, and its `cgi.rb`
+comes before the stub on the load path. On 4.0 `minimal`, which links no
+`cgi/escape`, it is refused as compiled. 4.0 ships no `ostruct`: lock it if
+your app or a gem needs it. Its Ruby half (`json.rb`,
 `psych.rb` …) is the module's own Ruby's, shipped in the module.
 
 Where the list comes from: the canister reports it (`IC::LINKED_EXTENSIONS`,
@@ -546,7 +551,7 @@ gemspecs:
 | gem | Ruby 3.3.3 (0.13.0 to 0.17.1) | Ruby 3.3.14 (0.17.2) | Ruby 3.3.14 (0.18.0) | Ruby 4.0.10 (0.18.0) |
 | --- | --- | --- | --- | --- |
 | `bigdecimal` | 3.1.5 | 3.1.5 | 3.1.5 | 4.0.1 |
-| `cgi` | 0.4.1 | 0.4.2 | 0.4.2 | (part of Ruby) |
+| `cgi` | 0.4.1 | 0.4.2 | 0.4.2 | (`cgi/escape` only: the lock's is sent) |
 | `date` | 3.3.4 | 3.3.4 | 3.3.4 | 3.5.1 |
 | `digest` | 3.1.1 | 3.1.1 | 3.1.1 | 3.2.1 |
 | `etc` | 1.4.3 | 1.4.3 | 1.4.3 | 1.4.6 |

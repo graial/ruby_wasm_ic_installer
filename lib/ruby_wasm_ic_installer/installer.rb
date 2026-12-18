@@ -79,14 +79,22 @@ module RubyWasmIcInstaller
       application_protocol!(i, report)
       report.concat(manifest_warnings(i).reject { _1.include?("not yet sent") || _1.include?("shadowed") })
 
-      skip = skips(target, locked, names)
+      partly = Rules.partly_linked(target, names)
+      skip = skips(target, locked, names).reject { |name, _| partly.key?(name) }
       skipped, wanted = locked.partition { skip.key?(_1.name) }
       skipped.each { report << "skip #{_1.name_version}: #{skip[_1.name]}" }
+      wanted.select { partly.key?(_1.name) }.each do |g|
+        report << "note: #{g.name_version} is sent without its extension: #{target.build} on Ruby " \
+                  "#{Rules.ruby_label(target)} links #{partly[g.name].join(', ')} but ships only a stub of " \
+                  "#{g.name}, which the gem's own files shadow"
+      end
       warnings, notes = linked_versions(target, skipped, Rules.linked_gems(names))
       warnings = target.warnings + warnings + unlocked + lock_ruby(lockfile, target)
       report.concat(warnings.map { "warning: #{_1}" }, notes.map { "note: #{_1}" })
       strict!(target, warnings, report)
-      prepared = wanted.map { @gem_files.prepare(_1) }
+      prepared = wanted.map do |g|
+        partly.key?(g.name) ? @gem_files.prepare(g, leave_out_extension: true) : @gem_files.prepare(g)
+      end
       ruby_warnings = required_ruby!(target, prepared, report)
       report.concat(ruby_warnings.map { "warning: #{_1}" })
       strict!(target, ruby_warnings, report) if ruby_warnings.any?
@@ -228,7 +236,9 @@ module RubyWasmIcInstaller
       i = installed
       target = target_of(i)
       locked = lockfile.gems.reject { @config.exclude.key?(_1.name) }
-      skip = skips(target, locked, linked(target, i).first)
+      names = linked(target, i).first
+      partly = Rules.partly_linked(target, names)
+      skip = skips(target, locked, names).reject { |name, _| partly.key?(name) }
       found = []
       unresolved = []
       locked.reject { skip.key?(_1.name) }.each do |g|
