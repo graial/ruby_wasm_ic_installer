@@ -322,6 +322,7 @@ no better, and `icp canister status` prints its value.
 ```yaml
 build: full
 release: 0.16.0                     # the only pin of the Build and Release
+ruby: "3.3"                         # the Base Module's Ruby: 3.3 (the default) or, from 0.18.0, 4.0
 packed_module: deploy/backend.wasm  # in a folder of its own: the packer writes canister.yaml there
 ```
 
@@ -332,6 +333,14 @@ module, 64 hex characters, created when missing (and replaced when icp-cli
 couldn't read it); keep it out of git. `--did` writes the 
 Committed interface (`ic-interface.did`); `--fetch` fetches and checks only.
 
+The Base Module is `ruby-<ruby>-wasm32-unknown-icp-<build>-<release>.wasm`.
+From 0.18.0 a Release publishes Ruby 3.3 and 4.0 modules; `ruby:` picks one,
+and a Release known not to publish it is refused before anything is fetched.
+Once checked, `pack` reads the module's own **Module record** (its public
+`rbicp:build` section, from 0.15.0) and refuses, with nothing packed, when
+it says another Build, Release or Ruby; it prints what it read
+(`module record: full 0.18.0 ruby 4.0.x`).
+
 Once cached, a file whose sha256 matches the Release's (saved beside it) or
 the pin (`base_sha256:`, `packer_sha256:`) is used without contacting the
 Release, so `pack` works offline. A cached file with neither (one 0.7.0
@@ -340,7 +349,8 @@ fetched, or one copied in by hand) is kept and checked against the Release's
 two disagree, and stays in the cache when the Release can't be reached.
 
 The first time `pack` checks a file, it writes its sha256 into the config as
-`base_sha256:` or `packer_sha256:`, marked `# full 0.16.0, pinned by pack`.
+`base_sha256:` or `packer_sha256:`, marked `# full 0.16.0, pinned by pack`
+(`# full 0.18.0 ruby 4.0, pinned by pack` for a Ruby 4.0 module).
 Commit them: a Release whose files later change is then refused. When you
 change `build:` or `release:`, `pack` replaces its own pins; it never
 changes one you wrote.
@@ -424,6 +434,7 @@ What a gem needs depends on the module the canister runs: its **Build**
 ```yaml
 build: full          # minimal | full
 release: 0.15.0
+ruby: "4.0"          # 3.3 | 4.0: needed only where a Release publishes both (0.18.0 on); or --ruby
 verify: [rack, roda]                 # require names `verify` checks on the canister
 strict: true         # refuse, not warn (see below); or --strict
 application: rails   # the Installed Application (see above)
@@ -438,9 +449,20 @@ one; the Installer keeps no state of its own, so a move from one Build or
 Release to another shows as a **transition** line until the canister has been
 upgraded.
 
-**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.17.2,
-which `status` shows. A target Release before 0.13.0 is an error. One newer
-than 0.17.2 installs with a `warning:` that this gem's tables may be out of
+**The Module record wins.** Once `pack` has written `packed_module:`, the
+module about to be installed says what it is: its record's Build, Release
+and Ruby are the target, and a `build:`, `release:` or `ruby:` you declared
+(or a flag) that disagrees is an error ("pack again"). Its linked names and
+versions replace this gem's tables, with a **drift** line where a table row
+for that Release and Ruby differs. Before then, when the canister already
+runs the target, the canister's own record
+(`icp canister metadata <canister> rbicp:build`) is used the same way, and
+`status` shows its Ruby on the `canister:` line.
+
+**Known Releases.** This Installer knows ruby_wasm_builder 0.13.0 to 0.18.0,
+which `status` shows. A target Release before 0.13.0 is an error, and so is
+`ruby: 4.0` on a Release before 0.18.0. One newer
+than 0.18.0 installs with a `warning:` that this gem's tables may be out of
 date, which `--strict` turns into a refusal. The Installer's own version
 number says nothing about which Releases it knows.
 
@@ -452,16 +474,24 @@ On the target, `install` and `status`:
 - refuse a gem version known to refuse the target (`ruby_wasm_ic_minimal`
   before 0.1.5 on `minimal`). `install` checks the lock;
   `status` checks what the pending and running setups would load.
-- refuse a locked **built-in gem**: Ruby 3.3 (3.3.3 and 3.3.14) has Prism 0.19.0 built in, on
-  both Builds, and `require "prism"` loads it; the lock's `prism`, a
+- refuse a locked **built-in gem**: Ruby 3.3 (3.3.3 and 3.3.14) has Prism 0.19.0 built in, and
+  Ruby 4.0 has Prism built in too, on both Builds, and `require "prism"` loads it; the lock's `prism`, a
   different gem with a C extension, can't replace it.
 - refuse any other compiled gem: add it to ruby_wasm_builder, not here.
 
 The tables behind this are in this gem (`Rules`); a new row is a release.
-They are keyed by the Ruby a Release carries: 3.3.3 from 0.13.0 to 0.17.1,
-3.3.14 on 0.17.2. When the target has no Release (none declared, and the
-canister doesn't report one), the Installer checks against every Ruby it
-knows, and a linked version that differs between them names both.
+They have a row per Ruby a Release carries: 3.3.3 from 0.13.0 to 0.17.1,
+3.3.14 on 0.17.2, and on 0.18.0 one for 3.3 and one for 4.0. When the
+target has no Release (none declared, and the canister doesn't report one),
+or 0.18.0 without `ruby:`, the Installer checks against every row it could
+be, and a linked version that differs between them names each.
+
+`install` also reads the `.rb` files of the gems it is about to send, and
+when one requires `ripper` on a target that doesn't link it (`full` on Ruby
+4.0, and `minimal`), says so on an `unlinked:` line: that file raises
+`LoadError` if it is loaded. It is not a `warning:`, so `--strict` doesn't
+refuse it: the require may sit on a path the app never takes. Current Haml,
+IRB and ViewComponent use `prism` instead.
 
 ### Linked gems on `full`
 
@@ -471,7 +501,11 @@ knows, and a linked version that differs between them names both.
 `monitor`, `nkf`, `objspace`, `openssl`, `pathname`, `psych`,
 `rbconfig/sizeof`, `ripper`, `stringio`, `strscan`, `zlib`. Each maps to a
 gem by its first segment (`json/ext/parser` to `json`), and `date_core` to
-`date`; a locked gem of one of those names is skipped. Its Ruby half (`json.rb`,
+`date`; a locked gem of one of those names is skipped.
+
+`full` on Ruby 4.0 (0.18.0 on) links 23: the same but `nkf`, `pathname`
+and `ripper`. `pathname` is part of Ruby 4.0 itself, so a locked
+`pathname` is skipped there too ("part of Ruby 4.0"). Its Ruby half (`json.rb`,
 `psych.rb` …) is the module's own Ruby's, shipped in the module.
 
 Where the list comes from: the canister reports it (`IC::LINKED_EXTENSIONS`,
@@ -508,6 +542,11 @@ gemspecs:
 | `stringio` | 3.1.1 | 3.1.1 |
 | `strscan` | 3.0.9 | 3.0.9 |
 | `zlib` | 3.1.1 | 3.1.2 |
+
+On 0.18.0 the fork has said only these, and the Module record says the rest:
+`openssl` 4.1.0 on both Rubies (OpenSSL trimmed: no DH, DSA, 3DES, the old or
+regional ciphers, SLH-DSA, OCSP or timestamping), and `bigdecimal` 4.0.1 on
+4.0. A locked gem whose version no row states gets a `note:`.
 
 `monitor`, `objspace`, `coverage`, `ripper`, `continuation` and
 `rbconfig` are part of Ruby there, not gems: a lock that pins one gets a

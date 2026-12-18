@@ -6,6 +6,32 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.9.0: 18 December 2026
+
+Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
+
+- **ruby_wasm_builder 0.18.0, with Ruby 3.3 and Ruby 4.0 modules.** A new
+  `ruby:` setting (and `--ruby`) says which: `3.3`, the default, or `4.0`,
+  from 0.18.0. `pack` fetches `ruby-<ruby>-wasm32-unknown-icp-…`, and
+  refuses `ruby: 4.0` for a Release before 0.18.0.
+- **The Module record is read and wins.** `pack` reads the Base Module's
+  `rbicp:build` record and refuses one that says another Build, Release or
+  Ruby. `install` and `status` read the record of `packed_module:` (the
+  module about to be installed): its Build, Release and Ruby are the target,
+  anything declared must agree, and its linked names and versions replace
+  this gem's tables, with drift lines. Before `pack`, the canister's own
+  record (`icp canister metadata … rbicp:build`) is used when it runs the
+  target, and `status` shows its Ruby.
+- **0.18.0's rows, from the fork's note.** 3.3 `full` keeps its 26 linked
+  names, with `openssl` 4.1.0. 4.0 `full` links 23: no `nkf`, `ripper` or
+  `pathname`; `bigdecimal` 4.0.1, `openssl` 4.1.0. `pathname` is part of
+  Ruby 4.0, so a locked one is skipped. Versions the note doesn't state are
+  left to the record. Prism is refused on 4.0 as on 3.3.
+- **`unlinked:` lines.** A gem about to be sent whose `.rb` file requires
+  `ripper` on a target that doesn't link it (4.0 `full`, `minimal`) is
+  reported: that file raises `LoadError` if loaded. Not a `warning:`, so
+  `--strict` doesn't refuse it.
+
 ## 0.8.2: 17 December 2026
 
 Known Releases: 0.13.0 to 0.17.2. Protocol 7, unchanged: nothing to re-run.

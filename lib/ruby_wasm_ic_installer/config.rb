@@ -8,6 +8,7 @@ module RubyWasmIcInstaller
   #
   #   build: full          # minimal | full
   #   release: 0.13.0      # the ruby_wasm_builder Release
+  #   ruby: "4.0"          # the Ruby series of its Base Module: 3.3 (the default) | 4.0 (from 0.18.0)
   #   verify: [roda]       # require names `verify` checks on the canister
   #   strict: true         # refuse, not warn, on a linked version or an assumed target
   #   application: rails   # the Installed Application: one folder, sent whole
@@ -49,7 +50,7 @@ module RubyWasmIcInstaller
   class Config
     FILE = ".ruby_wasm_ic_installer.yml"
     BUILDS = %w[minimal full].freeze
-    KEYS = %w[build release verify strict application ignore keep exclude env secrets stand_ins server data
+    KEYS = %w[build release ruby verify strict application ignore keep exclude env secrets stand_ins server data
               status_visibility base_sha256 packer_sha256 log_memory_limit packed_module defined_at_boot].freeze
     SALT_FILE = "rand_salt"
     # The Installer's own paths under /data, which no Data path may be or lie in.
@@ -59,7 +60,7 @@ module RubyWasmIcInstaller
     NAME = /\A[A-Za-z_][A-Za-z0-9_]*\z/
     KEEP = 3
 
-    attr_reader :build, :release, :verify, :strict, :application, :ignore, :keep, :exclude, :path,
+    attr_reader :build, :release, :ruby, :verify, :strict, :application, :ignore, :keep, :exclude, :path,
                 :env, :secrets, :stand_ins, :server, :data, :status_visibility, :base_sha256, :packer_sha256,
                 :log_memory_limit, :packed_module, :defined_at_boot
 
@@ -86,6 +87,7 @@ module RubyWasmIcInstaller
 
       @build = self.class.check_build(data["build"], path)
       @release = self.class.check_release(data["release"], path)
+      @ruby = self.class.check_ruby(data["ruby"], path)
       @verify = check_verify(data["verify"])
       @strict = check_strict(data["strict"])
       @application = check_application(data["application"])
@@ -122,6 +124,16 @@ module RubyWasmIcInstaller
       return value.to_s if ::Gem::Version.correct?(value.to_s)
 
       raise Error, "#{where}: release must be a version such as 0.13.0, not #{value.inspect}"
+    end
+
+    # A Ruby series the builder publishes. YAML reads `ruby: 4.0` as a number,
+    # which is taken as written.
+    def self.check_ruby(value, where)
+      return nil if value.nil?
+      return value.to_s if Rules::SERIES.include?(value.to_s)
+
+      raise Error, "#{where}: ruby must be one of #{Rules::SERIES.join(', ')} (the Ruby series of the Base Module), " \
+                   "not #{value.inspect}"
     end
 
     private

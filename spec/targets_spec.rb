@@ -144,9 +144,9 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       @factory.build("zlib", "3.1.2", { "ext/zlib/extconf.rb" => "", "lib/zlib.rb" => "" }, extensions: ["ext/zlib/extconf.rb"])
       report = build(config: config("build: full\n")).install(lockfile(%w[json 2.9.1], %w[zlib 3.1.2], %w[date 3.3.4]))
       expect(report).to include("warning: json-2.9.1 is locked; full links json 2.7.1 or 2.7.2, by Release: " \
-                                "declare release: to know which",
+                                "declare release: and ruby: to know which",
                                 "note: zlib-3.1.2 is locked; full links zlib 3.1.1 or 3.1.2, by Release: " \
-                                "declare release: to know which")
+                                "declare release: and ruby: to know which")
       expect(report.grep(/date/)).to eq(["skip date-3.3.4: linked into the full module, so it is not sent"])
     end
 
@@ -173,27 +173,27 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     end
 
     it "warns of a target Release newer than it knows, and installs" do
-      report = build(config: config("build: minimal\nrelease: 0.18.0\n")).install(lockfile(%w[rack 3.1.8]))
-      expect(report).to include("warning: release 0.18.0 is newer than this Installer knows (0.17.2 at most): " \
+      report = build(config: config("build: minimal\nrelease: 0.18.1\n")).install(lockfile(%w[rack 3.1.8]))
+      expect(report).to include("warning: release 0.18.1 is newer than this Installer knows (0.18.0 at most): " \
                                 "its tables may be out of date",
                                 match(/\Asend rack-3.1.8/))
     end
 
     it "refuses that Release under --strict, before anything is sent" do
-      c = config("build: minimal\nrelease: 0.18.0\n")
+      c = config("build: minimal\nrelease: 0.18.1\n")
       expect { build(config: c, flags: { strict: true }).install(lockfile(%w[rack 3.1.8])) }
-        .to raise_error(described_class::Refused, /refused \(strict\).*\n  release 0.18.0 is newer than this Installer knows/m)
+        .to raise_error(described_class::Refused, /refused \(strict\).*\n  release 0.18.1 is newer than this Installer knows/m)
       expect(@canister.calls.map(&:first).uniq).to eq(["installed"])
     end
 
     it "are shown by status, with the warning when the target is newer" do
-      expect(build.status).to include("known releases: 0.13.0 to 0.17.2 (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
-      expect(build(config: config("build: minimal\nrelease: 0.18.0\n")).status)
-        .to include(match(/\Awarning: release 0.18.0 is newer than this Installer knows/))
+      expect(build.status).to include("known releases: 0.13.0 to 0.18.0 (ruby_wasm_ic_installer #{RubyWasmIcInstaller::VERSION})")
+      expect(build(config: config("build: minimal\nrelease: 0.18.1\n")).status)
+        .to include(match(/\Awarning: release 0.18.1 is newer than this Installer knows/))
     end
 
     it "warns of nothing for a Release it knows" do
-      %w[0.13.0 0.14.0 0.15.0 0.16.0 0.17.0 0.17.1 0.17.2].each do |r|
+      %w[0.13.0 0.14.0 0.15.0 0.16.0 0.17.0 0.17.1 0.17.2 0.18.0].each do |r|
         expect(build(config: config("build: minimal\nrelease: #{r}\n")).install(lockfile(%w[rack 3.1.8])).grep(/newer than/))
           .to eq([])
       end
@@ -469,6 +469,94 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect(build.entry_points(lockfile(%w[auto 1.0.0])).first).to eq(["entry"])
     end
   end
+  describe "Ruby 4.0 and the Module record (0.9.0)" do
+    def ext_gem(name, version)
+      @factory.build(name, version, { "lib/#{name}.rb" => "", "ext/#{name}/extconf.rb" => "" },
+                     extensions: ["ext/#{name}/extconf.rb"])
+    end
+
+    before do
+      ext_gem("pathname", "0.4.0")
+      ext_gem("bigdecimal", "3.1.5")
+      @factory.build("haml_like", "1.0.0", "lib/haml_like.rb" => "module HamlLike; end\n",
+                     "lib/haml_like/parser.rb" => "  require 'ripper'\n")
+    end
+
+    let(:four) { config("build: full\nrelease: 0.18.0\nruby: 4.0\n") }
+
+    it "installs for 4.0 full: pathname is part of Ruby, bigdecimal is 4.0.1, and a require of ripper is reported" do
+      report = build(config: four).install(lockfile(%w[rack 3.1.8], %w[pathname 0.4.0], %w[bigdecimal 3.1.5],
+                                                    %w[haml_like 1.0.0]))
+      expect(report).to include(
+        "target: full 0.18.0 ruby 4.0 (build from #{four.path}, release from #{four.path}, ruby from #{four.path})",
+        "skip pathname-0.4.0: part of Ruby 4.0, so it is not sent",
+        "warning: bigdecimal-3.1.5 is locked; full links bigdecimal 4.0.1, which is what will load",
+        "unlinked: haml_like-1.0.0's lib/haml_like/parser.rb requires ripper, which full on Ruby 4.0 doesn't link: " \
+        "it raises LoadError if that file is loaded"
+      )
+      expect(@factory.fetched).to contain_exactly("rack-3.1.8", "haml_like-1.0.0")
+    end
+
+    it "doesn't report ripper on 3.3 full, which links it, nor refuse it under --strict on 4.0" do
+      lock = lockfile(%w[haml_like 1.0.0])
+      expect(build(config: config("build: full\nrelease: 0.18.0\nruby: 3.3\n")).install(lock).grep(/unlinked/)).to eq([])
+      expect(build(config: four, flags: { strict: true }).install(lock).grep(/\Aunlinked/).size).to eq(1)
+    end
+
+    it "refuses ruby 4.0 for a Release before 0.18.0" do
+      c = config("build: full\nrelease: 0.17.2\nruby: 4.0\n")
+      expect { build(config: c).install(lockfile(%w[rack 3.1.8])) }
+        .to raise_error(RubyWasmIcInstaller::Error, /ruby 4.0, but Release 0.17.2 publishes Ruby 3.3 only/)
+    end
+
+    describe "the packed module's record" do
+      def packed(**record)
+        FileUtils.mkdir_p(File.join(@dir, "deploy"))
+        File.binwrite(File.join(@dir, "deploy/backend.wasm"), WasmFixture.module_with_record(**record))
+      end
+
+      it "is the target, and its names and versions win over the tables, with drift lines" do
+        packed
+        c = config("build: full\npacked_module: deploy/backend.wasm\n")
+        ext_gem("json", "2.10.2")
+        report = build(config: c).install(lockfile(%w[rack 3.1.8], %w[json 2.9.1], %w[pathname 0.4.0]))
+        from = "the module's record (#{File.join(@dir, 'deploy/backend.wasm')})"
+        expect(report).to include("target: full 0.18.0 ruby 4.0 (build from #{from}, release from #{from}, ruby from #{from})",
+                                  "warning: json-2.9.1 is locked; full links json 2.10.2, which is what will load",
+                                  "skip pathname-0.4.0: part of Ruby 4.0.1, so it is not sent",
+                                  match(/\Adrift: this Installer's table has bigdecimal, .*which the module's record does not link/))
+      end
+
+      it "must agree with what is declared" do
+        packed
+        c = config("build: full\nrelease: 0.18.0\nruby: 3.3\npacked_module: deploy/backend.wasm\n")
+        expect { build(config: c).install(lockfile(%w[rack 3.1.8])) }
+          .to raise_error(RubyWasmIcInstaller::Error, /#{c.path} says ruby 3.3, and the module's record .* says 4.0: pack again/)
+        expect { build(config: c, flags: { build: "minimal" }).status }
+          .to raise_error(RubyWasmIcInstaller::Error, /--build says build minimal, and the module's record/)
+      end
+
+      it "is ignored before pack writes a module, and for a file that isn't one" do
+        c = config("build: full\nrelease: 0.17.2\npacked_module: deploy/backend.wasm\n")
+        expect(build(config: c).status).to include(match(/\Atarget: full 0.17.2 \(/))
+        FileUtils.mkdir_p(File.join(@dir, "deploy"))
+        File.write(File.join(@dir, "deploy/backend.wasm"), "not yet")
+        expect(build(config: c).status).to include(match(/\Atarget: full 0.17.2 \(/))
+      end
+    end
+
+    it "reads the canister's own record: its Ruby, and its facts when it runs the target" do
+      @canister.build = "full"
+      @canister.release = "0.17.2"
+      @canister.record = File.read(File.expand_path("fixtures/rbicp-build-full-0.17.2.json", __dir__))
+      status = build(config: config("build: full\nrelease: 0.17.2\n")).status
+      expect(status).to include("canister: protocol 7, build full, release 0.17.2, ruby 3.3.14",
+                                match(/\Atarget: full 0.17.2 ruby 3.3 \(.*ruby from the canister's record\)/))
+      expect(status.grep(/drift/)).to eq([])
+      @canister.record = "{"
+      expect(build(config: config("build: full\nrelease: 0.17.2\n")).status).to include(match(/\Atarget: full 0.17.2 \(/))
+    end
+  end
 end
 
 # The quickstart's gems-first ordering (ADR-0004): a new setup file takes
@@ -494,4 +582,5 @@ RSpec.describe "gems first, then a new module" do
       expect(installer.status).to include("canister: protocol 7, build full, release 0.14.0")
     end
   end
+
 end

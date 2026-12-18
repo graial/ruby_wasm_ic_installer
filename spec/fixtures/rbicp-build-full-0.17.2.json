@@ -1,0 +1,239 @@
+{
+  "format": 1,
+  "build": "full",
+  "release": "0.17.2",
+  "ruby": "3.3.14",
+  "release_bundle": "3.3-wasm32-unknown-icp-full-20261217.1",
+  "shipped_library": "lib/ruby/3.3.0",
+  "linked": [
+    {
+      "require": "bigdecimal",
+      "gem": "bigdecimal",
+      "version": "3.1.5"
+    },
+    {
+      "require": "cgi/escape",
+      "gem": "cgi",
+      "version": "0.4.2"
+    },
+    {
+      "require": "continuation",
+      "gem": null
+    },
+    {
+      "require": "coverage",
+      "gem": null
+    },
+    {
+      "require": "date_core",
+      "gem": "date",
+      "version": "3.3.4"
+    },
+    {
+      "require": "digest",
+      "gem": "digest",
+      "version": "3.1.1"
+    },
+    {
+      "require": "digest/bubblebabble",
+      "gem": "digest",
+      "version": "3.1.1"
+    },
+    {
+      "require": "digest/md5",
+      "gem": "digest",
+      "version": "3.1.1"
+    },
+    {
+      "require": "digest/rmd160",
+      "gem": "digest",
+      "version": "3.1.1"
+    },
+    {
+      "require": "digest/sha1",
+      "gem": "digest",
+      "version": "3.1.1"
+    },
+    {
+      "require": "digest/sha2",
+      "gem": "digest",
+      "version": "3.1.1"
+    },
+    {
+      "require": "etc",
+      "gem": "etc",
+      "version": "1.4.3"
+    },
+    {
+      "require": "fcntl",
+      "gem": "fcntl",
+      "version": "1.1.0"
+    },
+    {
+      "require": "json/ext/generator",
+      "gem": "json",
+      "version": "2.7.2"
+    },
+    {
+      "require": "json/ext/parser",
+      "gem": "json",
+      "version": "2.7.2"
+    },
+    {
+      "require": "monitor",
+      "gem": null
+    },
+    {
+      "require": "nkf",
+      "gem": "nkf",
+      "version": "0.1.3"
+    },
+    {
+      "require": "objspace",
+      "gem": null
+    },
+    {
+      "require": "openssl",
+      "gem": "openssl",
+      "version": "3.2.4"
+    },
+    {
+      "require": "pathname",
+      "gem": "pathname",
+      "version": "0.3.0"
+    },
+    {
+      "require": "psych",
+      "gem": "psych",
+      "version": "5.1.2"
+    },
+    {
+      "require": "rbconfig/sizeof",
+      "gem": null
+    },
+    {
+      "require": "ripper",
+      "gem": null
+    },
+    {
+      "require": "stringio",
+      "gem": "stringio",
+      "version": "3.1.1"
+    },
+    {
+      "require": "strscan",
+      "gem": "strscan",
+      "version": "3.0.9"
+    },
+    {
+      "require": "zlib",
+      "gem": "zlib",
+      "version": "3.1.2"
+    }
+  ],
+  "encodings": [
+    "ASCII-8BIT",
+    "UTF-8",
+    "US-ASCII",
+    "UTF-16BE",
+    "UTF-16LE",
+    "UTF-32BE",
+    "UTF-32LE",
+    "UTF-16",
+    "UTF-32",
+    "UTF8-MAC",
+    "EUC-JP",
+    "Windows-31J",
+    "Big5",
+    "Big5-HKSCS",
+    "Big5-UAO",
+    "CESU-8",
+    "CP949",
+    "Emacs-Mule",
+    "EUC-KR",
+    "EUC-TW",
+    "GB18030",
+    "GBK",
+    "ISO-8859-1",
+    "ISO-8859-2",
+    "ISO-8859-3",
+    "ISO-8859-4",
+    "ISO-8859-5",
+    "ISO-8859-6",
+    "ISO-8859-7",
+    "ISO-8859-8",
+    "ISO-8859-9",
+    "ISO-8859-10",
+    "ISO-8859-11",
+    "ISO-8859-13",
+    "ISO-8859-14",
+    "ISO-8859-15",
+    "ISO-8859-16",
+    "KOI8-R",
+    "KOI8-U",
+    "Shift_JIS",
+    "Windows-1250",
+    "Windows-1251",
+    "Windows-1252",
+    "Windows-1253",
+    "Windows-1254",
+    "Windows-1257",
+    "IBM437",
+    "IBM720",
+    "IBM737",
+    "IBM775",
+    "CP850",
+    "IBM852",
+    "CP852",
+    "IBM855",
+    "CP855",
+    "IBM857",
+    "IBM860",
+    "IBM861",
+    "IBM862",
+    "IBM863",
+    "IBM864",
+    "IBM865",
+    "IBM866",
+    "IBM869",
+    "Windows-1258",
+    "GB1988",
+    "macCentEuro",
+    "macCroatian",
+    "macCyrillic",
+    "macGreek",
+    "macIceland",
+    "macRoman",
+    "macRomania",
+    "macThai",
+    "macTurkish",
+    "macUkraine",
+    "CP950",
+    "CP951",
+    "IBM037",
+    "stateless-ISO-2022-JP",
+    "eucJP-ms",
+    "CP51932",
+    "EUC-JIS-2004",
+    "GB2312",
+    "GB12345",
+    "ISO-2022-JP",
+    "ISO-2022-JP-2",
+    "CP50220",
+    "CP50221",
+    "Windows-1256",
+    "Windows-1255",
+    "TIS-620",
+    "Windows-874",
+    "MacJapanese",
+    "UTF-7",
+    "UTF8-DoCoMo",
+    "SJIS-DoCoMo",
+    "UTF8-KDDI",
+    "SJIS-KDDI",
+    "ISO-2022-JP-KDDI",
+    "stateless-ISO-2022-JP-KDDI",
+    "UTF8-SoftBank",
+    "SJIS-SoftBank"
+  ]
+}

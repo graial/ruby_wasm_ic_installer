@@ -54,7 +54,7 @@ module RubyWasmIcInstaller
 
     def status
       i = installed
-      target = Target.resolve(flags: @flags, config: @config, info: i)
+      target = target_of(i)
       [
         "running generation: #{i[:running] || 'none'}",
         "pending generation: #{i[:pending] || 'none'}#{pending_note(i)}",
@@ -71,7 +71,7 @@ module RubyWasmIcInstaller
     # sending, deploy the project as an upgrade and verify the boot.
     def install(lockfile, dry_run: false, upgrade: false)
       i = installed
-      target = Target.resolve(flags: @flags, config: @config, info: i)
+      target = target_of(i)
       names, drift = linked(target, i)
       report = [*canister_lines(i), target.describe, *transition_lines(i, target), *drift]
       locked, unlocked = exclude(lockfile.gems, report)
@@ -87,6 +87,7 @@ module RubyWasmIcInstaller
       report.concat(warnings.map { "warning: #{_1}" }, notes.map { "note: #{_1}" })
       strict!(target, warnings, report)
       prepared = wanted.map { @gem_files.prepare(_1) }
+      report.concat(unlinked_requires(target, prepared))
       app = @app_files&.prepare
 
       plan = Plan.new(prepared, i, budget: @budget, application: app, sums: i[:protocol] >= 7)
@@ -221,7 +222,7 @@ module RubyWasmIcInstaller
     # with none found]. Gems the target links in or stands in for are left out.
     def entry_points(lockfile)
       i = installed
-      target = Target.resolve(flags: @flags, config: @config, info: i)
+      target = target_of(i)
       locked = lockfile.gems.reject { @config.exclude.key?(_1.name) }
       skip = skips(target, locked, linked(target, i).first)
       found = []
@@ -234,6 +235,30 @@ module RubyWasmIcInstaller
     end
 
     private
+
+    def target_of(i) = Target.resolve(flags: @flags, config: @config, info: i, record: packed_record,
+                                      running: running_record)
+
+    # The Module record of the module about to be installed: the config's
+    # packed_module, once pack has written it. nil before then, or for a
+    # file that isn't a module.
+    def packed_record
+      return @packed_record if defined?(@packed_record)
+
+      path = @config.packed_module
+      @packed_record = path && File.file?(path) && File.binread(path, 4) == Record::WASM_MAGIC ? Record.from_wasm(path) : nil
+    end
+
+    # The canister's own Module record (`icp canister metadata ... rbicp:build`),
+    # or nil when the runner can't read one: a module before 0.15.0, or no icp.
+    def running_record
+      return @running_record if defined?(@running_record)
+
+      text = @runner.respond_to?(:metadata) ? @runner.metadata(Record::METADATA) : nil
+      @running_record = text && !text.strip.empty? ? Record.parse(text, source: "the canister") : nil
+    rescue Error
+      @running_record = nil
+    end
 
     def installed
       v = Candid.decode(@runner.call("installed", Candid.empty_args, query: true)).first
@@ -319,27 +344,66 @@ module RubyWasmIcInstaller
     # (`names`, require names) belong to, and on minimal the stand-ins the
     # lock's ruby_wasm_ic_minimal carries.
     def skips(target, locked, names)
-      skip = Rules.linked_gems(names).to_h { [_1, "linked into the #{target.build} module, so it is not sent"] }
+      skip = Rules.core(target).to_h { [_1, "part of Ruby #{Rules.ruby_label(target)}, so it is not sent"] }
+      skip.merge!(Rules.linked_gems(names).to_h { [_1, "linked into the #{target.build} module, so it is not sent"] })
       minimal = target.build == "minimal" && locked.find { _1.name == MINIMAL }
       return skip unless minimal
 
       @gem_files.standins(minimal).to_h { [_1, "#{MINIMAL} stands in for #{_1} on a minimal canister"] }.merge(skip)
     end
 
-    # The require names the target links, and the drift lines: the canister's
-    # own list when it runs the target, else (a transition, or a canister half
-    # or module that does not report one) this gem's table.
+    # The require names the target links, and the drift lines: the Module
+    # record's when the target has one (the module about to be installed, or
+    # the canister's when it runs the target), compared with this gem's table
+    # where that has a row for the record's Release and Ruby; else the
+    # canister's own list when it runs the target; else (a transition, or a
+    # canister half or module that does not report one) this gem's table.
     def linked(target, i)
+      return record_linked(target) if target.record
+
       table = Rules.linked(target)
       reported = i[:linked]
       return [table, []] if reported.nil? || !runs_target?(i, target)
 
-      drift = []
+      [reported, drift_lines("the canister", reported, table)]
+    end
+
+    def record_linked(target)
+      names = target.record.linked
+      exact = target.release && Rules.ruby_of(target.release) || (target.release && target.ruby &&
+                                                                  Rules.series_of(target.release).include?(target.ruby))
+      return [names, []] unless exact
+
+      [names, drift_lines("the module's record", names, Rules.mirrored(target))]
+    end
+
+    def drift_lines(who, reported, table)
       extra = reported - table
       missing = table - reported
-      drift << "drift: the canister links #{extra.join(', ')}, which this Installer's table lacks" if extra.any?
-      drift << "drift: this Installer's table has #{missing.join(', ')}, which the canister does not link" if missing.any?
-      [reported, drift]
+      [*(extra.any? ? ["drift: #{who} links #{extra.join(', ')}, which this Installer's table lacks"] : []),
+       *(missing.any? ? ["drift: this Installer's table has #{missing.join(', ')}, which #{who} does not link"] : [])]
+    end
+
+    # Files of the gems about to be sent that require an extension the
+    # target doesn't link, such as `ripper`, which Ruby 4.0's `full` has
+    # not: they raise LoadError when loaded. Reported, not refused (the
+    # require may sit on a path the app never takes), and under a prefix of
+    # its own so --strict doesn't refuse it.
+    UNLINKED = %w[ripper].freeze
+
+    def unlinked_requires(target, prepared)
+      missing = UNLINKED - Rules.linked(target)
+      return [] if missing.empty?
+
+      pattern = /^\s*require\s*\(?\s*["'](#{missing.map { Regexp.escape(_1) }.join('|')})["']/
+      prepared.flat_map do |unit|
+        unit.files.filter_map do |path, body|
+          next unless path.end_with?(".rb") && (name = body.b[pattern, 1])
+
+          "unlinked: #{unit.name_version}'s #{path} requires #{name}, which #{target.build} on Ruby " \
+            "#{Rules.ruby_label(target)} doesn't link: it raises LoadError if that file is loaded"
+        end
+      end
     end
 
     # The canister runs the target's Build, and its Release when both say a
@@ -358,15 +422,16 @@ module RubyWasmIcInstaller
       notes = []
       skipped.select { linked_gems.include?(_1.name) }.each do |g|
         have = Rules.linked_versions(target, g.name)
-        if Rules.part_of_ruby?(g.name)
+        if Rules.part_of_ruby?(target, g.name)
           notes << "#{g.name_version} is locked; #{target.build} carries #{g.name} as part of Ruby " \
-                   "#{Rules.ruby_of(target.release) || '3.3'}, not as a gem"
+                   "#{Rules.ruby_label(target)}, not as a gem"
         elsif have.empty?
           notes << "#{g.name_version} is locked; #{target.build} links #{g.name}, a version this Installer does not mirror"
         elsif have.size == 1 && have != [g.version]
           warnings << "#{g.name_version} is locked; #{target.build} links #{g.name} #{have.first}, which is what will load"
         elsif have.size > 1
-          by_release = "#{target.build} links #{g.name} #{have.join(' or ')}, by Release: declare release: to know which"
+          declare = Rules.series(target) ? "release:" : "release: and ruby:"
+          by_release = "#{target.build} links #{g.name} #{have.join(' or ')}, by Release: declare #{declare} to know which"
           (have.include?(g.version) ? notes : warnings) << "#{g.name_version} is locked; #{by_release}"
         end
       end
@@ -397,7 +462,7 @@ module RubyWasmIcInstaller
               "`ruby_wasm_ic_installer setup` to update it"] if i[:protocol] < 2
 
       ["canister: protocol #{i[:protocol]}, #{i[:build] ? "build #{i[:build]}" : 'build not reported'}" \
-       "#{i[:release] ? ", release #{i[:release]}" : ''}",
+       "#{i[:release] ? ", release #{i[:release]}" : ''}#{running_record&.ruby ? ", ruby #{running_record.ruby}" : ''}",
        *(i[:protocol] < 3 ? ["canister half: protocol #{i[:protocol]}, which reports no linked extensions: re-run " \
                              "`ruby_wasm_ic_installer setup` to update it"] : []),
        *(i[:protocol] == 3 ? ["canister half: protocol 3, which reports no Boot outcome: re-run " \

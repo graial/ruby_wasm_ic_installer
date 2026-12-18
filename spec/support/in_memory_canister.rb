@@ -27,6 +27,12 @@ class InMemoryCanister
   # install_put takes no sha256.
   attr_accessor :build, :release, :linked
 
+  # What `icp canister metadata <canister> rbicp:build` prints: the
+  # module's record (JSON), or nil, as for a module before 0.15.0.
+  attr_accessor :record
+
+  def metadata(name) = name == "rbicp:build" ? @record : nil
+
   # What `icp canister status` reports as the installed module's hash (hex), or nil.
   attr_accessor :module_hash
 

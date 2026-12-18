@@ -316,4 +316,43 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     })
     expect { p.run(@app, out: File.join(@dir, "deploy/x.wasm")) }.to raise_error(RubyWasmIcInstaller::Error, /the packer failed \(exit 3\)/)
   end
+
+  describe "the Ruby series and the Module record (0.9.0)" do
+    it "checks the Base Module's record against what it asked for, and says what it read" do
+      @base = WasmFixture.module_with_record(release: "0.15.0", ruby: "3.3.3")
+      serve(base_name, @base)
+      publish_sums
+      pack.fetch
+      expect(@io.string).to include("module record: full 0.15.0 ruby 3.3.3")
+    end
+
+    it "refuses a Base Module whose record says another Build, Release or Ruby" do
+      @base = WasmFixture.module_with_record(build: "minimal", release: "0.15.0", ruby: "3.3.3")
+      serve(base_name, @base)
+      publish_sums
+      expect { pack.fetch }.to raise_error(described_class::Refused,
+                                           /#{base_name}: its rbicp:build record says minimal 0.15.0 3.3, not full 0.15.0 3.3/)
+    end
+
+    it "refuses ruby: 4.0 for a Release that publishes only 3.3, before fetching anything" do
+      expect { pack(config("build: full\nrelease: 0.15.0\nruby: 4.0\n")).fetch }
+        .to raise_error(described_class::Refused, /ruby 4.0, but Release 0.15.0 publishes Ruby 3.3 only \(Ruby 4.0 Base Modules start at 0.18.0\)/)
+      expect(@fetched).to eq([])
+    end
+
+    it "fetches 0.18.0's Ruby 4.0 module by its name, and marks its pin with the Ruby" do
+      rel = "https://gitlab.com/api/v4/projects/86092698/packages/generic/ruby-wasm-builder/0.18.0/"
+      name = "ruby-4.0-wasm32-unknown-icp-full-0.18.0.wasm"
+      base = WasmFixture.module_with_record(release: "0.18.0", ruby: "4.0.1")
+      @served[rel + name] = base
+      @served["#{rel}#{name}.sha256"] = "#{sha(base)}  #{name}\n"
+      @served["#{rel}packer-0.18.0.tar.gz"] = @tarball
+      @served["#{rel}packer-0.18.0.tar.gz.sha256"] = "#{sha(@tarball)}  packer-0.18.0.tar.gz\n"
+      pack(config("build: full\nrelease: 0.18.0\nruby: 4.0\n")).fetch
+      expect(@io.string).to include("module record: full 0.18.0 ruby 4.0.1", "pinned base_sha256 for full 0.18.0 ruby 4.0")
+      expect(File.read(File.join(@dir, RubyWasmIcInstaller::Config::FILE)))
+        .to include("base_sha256: '#{sha(base)}' # full 0.18.0 ruby 4.0, pinned by pack\n")
+      expect(@fetched).not_to include(match(/ruby-3.3/))
+    end
+  end
 end

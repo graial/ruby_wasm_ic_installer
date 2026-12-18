@@ -17,6 +17,7 @@ require "ruby_wasm_ic_installer"
 require "ruby_wasm_ic_installer/canister"
 require_relative "support/gem_factory"
 require_relative "support/in_memory_canister"
+require_relative "support/wasm_fixture"
 
 RSpec.configure do |config|
   config.expect_with(:rspec) { |c| c.syntax = :expect }

@@ -53,16 +53,17 @@ module RubyWasmIcInstaller
       @releases_url = releases_url
     end
 
-    def base_name = "ruby-3.3-wasm32-unknown-icp-#{build}-#{release}.wasm"
+    def base_name = "ruby-#{series}-wasm32-unknown-icp-#{build}-#{release}.wasm"
     def packer_name = "packer-#{release}.tar.gz"
 
     # Fetches and checks the Base Module and the packer; [base path, packer dir].
     def fetch
       dir = File.join(@cache, "builder", release)
       FileUtils.mkdir_p(dir)
-      base = checked(dir, base_name, pin("base_sha256", "#{build} #{release}"), "base_sha256")
+      base = checked(dir, base_name, pin("base_sha256", base_label), "base_sha256")
+      record!(base)
       tarball = checked(dir, packer_name, pin("packer_sha256", release), "packer_sha256")
-      pin!("base_sha256", "#{build} #{release}", base)
+      pin!("base_sha256", base_label, base)
       pin!("packer_sha256", release, tarball)
       [base, unpacked(tarball)]
     end
@@ -117,6 +118,39 @@ module RubyWasmIcInstaller
 
     def release
       @config.release or raise Refused, "pack needs release: in #{Config::FILE}: it is the only pin of the Release"
+    end
+
+    # The Ruby series in the Base Module's name: ruby: in the config, else
+    # 3.3, the only one before 0.18.0. Refused when the Release is known not
+    # to publish it.
+    def series
+      s = @config.ruby || Rules::DEFAULT_SERIES
+      published = Rules.series_of(release)
+      return s if published.empty? || published.include?(s)
+
+      raise Refused, "#{Config::FILE}: ruby #{s}, but Release #{release} publishes Ruby #{published.join(' and ')} only" \
+                     "#{s == Rules::DEFAULT_SERIES ? '' : " (Ruby #{s} Base Modules start at 0.18.0)"}"
+    end
+
+    # The mark of pack's base_sha256 pin. Ruby 3.3's keeps the mark it had
+    # before 0.18.0 published a second Ruby, so no pin is replaced.
+    def base_label = ["#{build} #{release}", *("ruby #{series}" unless series == Rules::DEFAULT_SERIES)].join(" ")
+
+    # The checked Base Module's own record must say what was asked for: a
+    # Release whose file names stop saying the Ruby is caught here. A module
+    # without one (before 0.15.0) is packed as before, and the packer judges
+    # a file that isn't a module.
+    def record!(base)
+      return unless File.binread(base, 4) == Record::WASM_MAGIC
+
+      record = Record.from_wasm(base) or return
+      said = [record.build, record.release, record.series]
+      asked = [build, release, series]
+      unless said == asked
+        raise Refused, "#{base_name}: its rbicp:build record says #{said.join(' ')}, not #{asked.join(' ')}: " \
+                       "nothing was packed"
+      end
+      @io.puts("module record: #{record}")
     end
 
     def url(name) = format(@releases_url, release: release) + name

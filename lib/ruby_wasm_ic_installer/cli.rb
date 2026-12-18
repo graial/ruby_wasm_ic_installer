@@ -59,6 +59,7 @@ module RubyWasmIcInstaller
         --build minimal|full    the target Build (else the config, else the canister's report,
                                 else minimal)
         --release VERSION       the target Release, likewise
+        --ruby 3.3|4.0          the target's Ruby series, likewise (else the Release's own; 4.0 from 0.18.0)
         --strict                refuse, not warn, when a linked gem's locked version is not the one the
                                 Build links, or when the target is assumed (or strict: true in the config)
         --no-cycles-check       send even when the canister's balance looks too low for the whole
@@ -140,6 +141,7 @@ module RubyWasmIcInstaller
         o.on("--upgrade") { opts[:upgrade] = true }
         o.on("--build BUILD") { opts[:flags][:build] = Config.check_build(_1, "--build") }
         o.on("--release VERSION") { opts[:flags][:release] = Config.check_release(_1, "--release") }
+        o.on("--ruby SERIES") { opts[:flags][:ruby] = Config.check_ruby(_1, "--ruby") }
         o.on("--config PATH") { opts[:config] = _1 }
         o.on("--strict") { opts[:flags][:strict] = true }
         o.on("--no-cycles-check") { opts[:flags][:cycles_check] = false }

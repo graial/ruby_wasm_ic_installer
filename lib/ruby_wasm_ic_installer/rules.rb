@@ -4,57 +4,76 @@ module RubyWasmIcInstaller
   # What depends on the target Build and Release. Each table is this gem's
   # mirror of the builder's: a change to it is a release of this gem.
   module Rules
-    # The Ruby each Known Release carries, as its Build records say: from,
-    # to (inclusive), Ruby. The tables below are keyed by this Ruby, then by
-    # Build, so a Release that moves Ruby is a new row, not an edit.
-    RUBY_OF_RELEASE = [
-      ["0.13.0", "0.17.1", "3.3.3"],
-      ["0.17.2", "0.17.2", "3.3.14"]
-    ].map { |from, to, ruby| [::Gem::Requirement.new(">= #{from}", "<= #{to}"), ruby].freeze }.freeze
-
     # The C extensions each Build links, by require name, as
     # IC::LINKED_EXTENSIONS reports them. `full` on Ruby 3.3 is the same 26
     # from 0.13.0, its first Release, and a builder Challenge pins it;
-    # `minimal` links none.
+    # `minimal` links none. `full` on Ruby 4.0 (from 0.18.0) has no `nkf`, no
+    # `ripper`, and no `pathname`, which 4.0 has as part of Ruby.
     FULL_3_3 = %w[bigdecimal cgi/escape continuation coverage date_core digest digest/bubblebabble digest/md5
                   digest/rmd160 digest/sha1 digest/sha2 etc fcntl json/ext/generator json/ext/parser monitor nkf
                   objspace openssl pathname psych rbconfig/sizeof ripper stringio strscan zlib].freeze
+    FULL_4_0 = (FULL_3_3 - %w[nkf pathname ripper]).freeze
 
-    LINKED = {
-      "3.3.3" => { "full" => FULL_3_3 }.freeze,
-      "3.3.14" => { "full" => FULL_3_3 }.freeze
-    }.freeze
-
-    # A linked require name's gem, where it is not the name's first segment.
-    GEM_OF = { "date_core" => "date" }.freeze
-
-    # The version of each linked gem a Build carries, by Ruby: read by the
-    # builder from its Release Bundle's default gemspecs.
+    # The version of each linked gem a Build carries: read by the builder
+    # from its Release Bundle's default gemspecs.
     FULL_3_3_3 = { "bigdecimal" => "3.1.5", "cgi" => "0.4.1", "date" => "3.3.4", "digest" => "3.1.1",
                    "etc" => "1.4.3", "fcntl" => "1.1.0", "json" => "2.7.1", "nkf" => "0.1.3", "openssl" => "3.2.0",
                    "pathname" => "0.3.0", "psych" => "5.1.2", "stringio" => "3.1.1", "strscan" => "3.0.9",
                    "zlib" => "3.1.1" }.freeze
+    FULL_3_3_14 = FULL_3_3_3.merge("cgi" => "0.4.2", "json" => "2.7.2", "openssl" => "3.2.4", "zlib" => "3.1.2").freeze
 
-    LINKED_VERSIONS = {
-      "3.3.3" => { "full" => FULL_3_3_3 }.freeze,
-      "3.3.14" => { "full" => FULL_3_3_3.merge("cgi" => "0.4.2", "json" => "2.7.2", "openssl" => "3.2.4",
-                                               "zlib" => "3.1.2").freeze }.freeze
+    # One row per Ruby a Release range publishes: from, to (inclusive), the
+    # Ruby series, the Ruby itself (nil when the builder hasn't said), and
+    # `full`'s linked names and versions. A Release that moves Ruby is a new
+    # row, not an edit; from 0.18.0 one Release publishes two Rubies, so two
+    # rows share it. A version the builder hasn't stated is left out: the
+    # module's own record (Record) says it, and wins over every row anyway.
+    Row = Struct.new(:releases, :series, :ruby, :linked, :versions, keyword_init: true) do
+      def label = ruby || series
+    end
+
+    ROWS = [
+      ["0.13.0", "0.17.1", "3.3", "3.3.3", FULL_3_3, FULL_3_3_3],
+      ["0.17.2", "0.17.2", "3.3", "3.3.14", FULL_3_3, FULL_3_3_14],
+      # The fork's note of 17 December 2026 (its ADR-0078): OpenSSL trimmed
+      # and openssl 4.1.0 on both Rubies; bigdecimal 4.0.1 on 4.0.
+      ["0.18.0", "0.18.0", "3.3", nil, FULL_3_3, { "openssl" => "4.1.0" }],
+      ["0.18.0", "0.18.0", "4.0", nil, FULL_4_0, { "bigdecimal" => "4.0.1", "openssl" => "4.1.0" }]
+    ].map do |from, to, series, ruby, full, versions|
+      Row.new(releases: ::Gem::Requirement.new(">= #{from}", "<= #{to}"), series: series, ruby: ruby,
+              linked: { "full" => full }.freeze, versions: { "full" => versions.freeze }.freeze).freeze
+    end.freeze
+
+    # The Ruby series a Base Module may carry, as its file name says
+    # (ruby-<series>-wasm32-unknown-icp-<build>-<release>.wasm).
+    SERIES = ROWS.map(&:series).uniq.freeze
+    DEFAULT_SERIES = "3.3"
+
+    # A linked require name's gem, where it is not the name's first segment.
+    GEM_OF = { "date_core" => "date" }.freeze
+
+    # Gems each Ruby has as part of Ruby, with no gemspec: the linked names
+    # with no gem, and on 4.0 `pathname`, which is core there. A locked gem of
+    # one of these names gets a note, never a warning.
+    PART_OF_RUBY = {
+      "3.3" => %w[continuation coverage monitor objspace rbconfig ripper],
+      "4.0" => %w[continuation coverage monitor objspace rbconfig pathname]
     }.freeze
 
-    # Linked names that Ruby 3.3 ships as part of Ruby, with no gemspec: a
-    # lock that pins a gem of one of these names gets a note, never a warning.
-    PART_OF_RUBY = %w[continuation coverage monitor objspace rbconfig ripper].freeze
+    # Gems a Ruby has as part of itself that no Build links as an extension:
+    # `require` finds them on every Build, so a locked one is not sent.
+    CORE = { "3.3" => [], "4.0" => %w[pathname] }.freeze
 
-    # Built-in gems: compiled into the Ruby both Builds carry (3.3.3 and
-    # 3.3.14 alike), not linked as an extension, so `require` finds them with
-    # nothing sent. A locked version is another gem, which cannot replace the
-    # built-in one.
-    BUILT_IN = { "prism" => "0.19.0" }.freeze
+    # Built-in gems: compiled into the Ruby both Builds carry, not linked as
+    # an extension, so `require` finds them with nothing sent. A locked
+    # version is another gem, which cannot replace the built-in one. 4.0's
+    # Prism version is not in the fork's note.
+    BUILT_IN = { "3.3" => { "prism" => "0.19.0" }, "4.0" => { "prism" => nil } }.freeze
 
     # The builder Releases these tables were checked against (ADR 0001). A
     # target before the oldest is refused; one after the newest is warned of.
     OLDEST_KNOWN = ::Gem::Version.new("0.13.0")
-    NEWEST_KNOWN = ::Gem::Version.new("0.17.2")
+    NEWEST_KNOWN = ::Gem::Version.new("0.18.0")
     KNOWN_RELEASES = ::Gem::Requirement.new(">= #{OLDEST_KNOWN}", "<= #{NEWEST_KNOWN}")
 
     # The Release a CI dry run's module reports: not a Release.
@@ -70,21 +89,17 @@ module RubyWasmIcInstaller
                            "Gemfile: `full` links the real extensions"),
       Refusal.new(gem: "ruby_wasm_ic_minimal", build: "minimal", gem_versions: "< 0.1.5",
                   message: "ruby_wasm_ic_minimal before 0.1.5 refuses to load on minimal 0.13.0 or later: " \
-                           "update it to 0.1.5 or later"),
-      *BUILT_IN.map do |gem, version|
-        Refusal.new(gem: gem, message: "Ruby 3.3 has #{gem.capitalize} #{version} built in, which " \
-                                       "`require \"#{gem}\"` loads; the locked version cannot replace it: remove " \
-                                       "#{gem} from the lock, or leave it out of what you install")
-      end
+                           "update it to 0.1.5 or later")
     ].freeze
 
     module_function
 
     # The messages of every Refusal the `gems` ([name, version] pairs) hit on
-    # `target`.
+    # `target`, and of every locked gem the target's Ruby has built in.
     def refused(target, gems)
       gems.flat_map do |name, version|
-        REFUSALS.select { hit?(_1, target, name, version) }.map { "#{name}-#{version}: #{_1.message}" }
+        REFUSALS.select { hit?(_1, target, name, version) }.map { "#{name}-#{version}: #{_1.message}" } +
+          built_in(target, name).map { "#{name}-#{version}: #{_1}" }
       end
     end
 
@@ -94,36 +109,106 @@ module RubyWasmIcInstaller
       !rule.gem_versions || ::Gem::Requirement.new(rule.gem_versions).satisfied_by?(::Gem::Version.new(version))
     end
 
-    # The Ruby a Release carries, or nil for no Release, 0.0.0, or one this
-    # Installer doesn't know.
+    # Why `name` can't be sent: a Ruby the target may carry has it built in.
+    def built_in(target, name)
+      has = serieses(target).select { BUILT_IN.fetch(_1).key?(name) }
+      return [] if has.empty?
+
+      what = has.map { |s| "Ruby #{s} has #{name.capitalize}#{BUILT_IN[s][name]&.then { " #{_1}" }} built in" }.join(", ")
+      ["#{what}, which `require \"#{name}\"` loads; the locked version cannot replace it: remove #{name} from the " \
+       "lock, or leave it out of what you install"]
+    end
+
+    # The rows a target may run: its Release's and its Ruby's. When the
+    # Release doesn't say (none, 0.0.0, or newer than the Known Releases),
+    # every row of its Ruby; when the Ruby doesn't either, every row.
+    def rows(target)
+      v = release?(target.release) ? ::Gem::Version.new(target.release) : nil
+      by_release = v && ROWS.select { _1.releases.satisfied_by?(v) }
+      by_release = ROWS if by_release.nil? || by_release.empty?
+      ruby = target.respond_to?(:ruby) ? target.ruby : nil
+      ruby ? by_release.select { _1.series == ruby } : by_release
+    end
+
+    # The Ruby series a Release publishes, or [] when it isn't a Known Release.
+    def series_of(release)
+      return [] unless release?(release)
+
+      v = ::Gem::Version.new(release)
+      ROWS.select { _1.releases.satisfied_by?(v) }.map(&:series).uniq
+    end
+
+    # The Ruby a Release carries, or nil for no Release, 0.0.0, one this
+    # Installer doesn't know, or one that publishes more than one Ruby (or
+    # whose Ruby the builder hasn't said).
     def ruby_of(release)
       return nil unless release?(release)
 
       v = ::Gem::Version.new(release)
-      RUBY_OF_RELEASE.find { |req, _| req.satisfied_by?(v) }&.last
+      rubies = ROWS.select { _1.releases.satisfied_by?(v) }.map(&:ruby).uniq
+      rubies.size == 1 ? rubies.first : nil
     end
 
-    # The Rubies a target may carry: its Release's, or every Ruby the tables
-    # know when the Release doesn't say.
-    def rubies(target)
-      ruby = ruby_of(target.release)
-      ruby ? [ruby] : LINKED.keys
+    # The target's Ruby series: its record's, its declared one, else the
+    # series its rows share, else nil.
+    def series(target)
+      s = serieses(target)
+      s.size == 1 ? s.first : nil
     end
 
-    # The require names the target links: on an unknown Ruby, every name any
-    # known Ruby links for its Build, so none is sent as a compiled gem.
-    def linked(target) = rubies(target).flat_map { LINKED.fetch(_1).fetch(target.build, []) }.uniq
+    def serieses(target)
+      record = record_of(target)
+      return [record.series] if record&.series
+
+      rows(target).map(&:series).uniq
+    end
+
+    # The Ruby to name in a message: the record's, the row's, or the series.
+    def ruby_label(target)
+      record = record_of(target)
+      return record.ruby if record&.ruby
+
+      labels = rows(target).map(&:label).uniq
+      labels.size == 1 ? labels.first : serieses(target).join(" or ")
+    end
+
+    # The require names the target links: its record's when there is one;
+    # else on an unknown Release every name its rows link for its Build, so
+    # none is sent as a compiled gem.
+    def linked(target)
+      record = record_of(target)
+      return record.linked if record
+
+      rows(target).flat_map { _1.linked.fetch(target.build, []) }.uniq
+    end
+
+    # This gem's table alone, for comparing a record or a canister with it.
+    def mirrored(target) = rows(target).flat_map { _1.linked.fetch(target.build, []) }.uniq
 
     def linked_gems(names) = names.map { |n| GEM_OF.fetch(n) { n.split("/").first } }.uniq
 
-    # The versions of `gem` the target may link, oldest Ruby first: one when
-    # its Release says its Ruby, else each known Ruby's. Empty when this
-    # Installer doesn't mirror it.
+    # The versions of `gem` the target may link: its record's, else one per
+    # row, oldest first. Empty when neither says.
     def linked_versions(target, gem)
-      rubies(target).filter_map { LINKED_VERSIONS.fetch(_1).fetch(target.build, {})[gem] }.uniq
+      record = record_of(target)
+      return [record.versions[gem]].compact if record
+
+      rows(target).filter_map { _1.versions.fetch(target.build, {})[gem] }.uniq
     end
 
-    def part_of_ruby?(gem) = PART_OF_RUBY.include?(gem)
+    # Whether the target's Ruby has `gem` as part of itself, not as a gem.
+    def part_of_ruby?(target, gem)
+      record = record_of(target)
+      return true if record&.part_of_ruby&.include?(gem)
+
+      serieses(target).any? { PART_OF_RUBY.fetch(_1).include?(gem) }
+    end
+
+    # Gems the target's Ruby has as part of itself and no Build links
+    # (`pathname` on 4.0), when every Ruby it may carry has them.
+    def core(target) = serieses(target).map { CORE.fetch(_1) }.reduce(:&) || []
+
+    def record_of(target) = target.respond_to?(:record) ? target.record : nil
 
     def release?(release) = !release.nil? && release != NO_RELEASE
   end
