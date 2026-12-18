@@ -104,6 +104,13 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       end
     end
 
+    it "names a move between Ruby series when the canister's record and the target disagree (0.9.5)" do
+      allow(@installer).to receive(:running_record).and_return(double(series: "3.3"))
+      expect(@installer.send(:series_move, double(ruby: "4.0"))).to eq(%w[3.3 4.0])
+      expect(@installer.send(:series_move, double(ruby: "3.3"))).to be_nil
+      expect(@installer.send(:series_move, double(ruby: nil))).to be_nil
+    end
+
     it "goes on, saying so, when the balance can't be read, and doesn't check a run that sends no files" do
       expect(@installer.install(lock)).to include(match(/\Acycles: not checked: icp canister status gave no balance/))
       @canister.cycles_status = status(0)

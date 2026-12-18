@@ -6,7 +6,27 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
-## 0.9.4: unreleased
+## 0.9.5: unreleased
+
+Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
+
+From the Rails quickstart's report to the builder of 18 December: after a
+3.3 → 4.0 upgrade the canister's memory nearly doubled (333 MB to 633 MB),
+and so did its freezing threshold. With about 55 B left above it, the
+reseed's `raw_rand` call was refused for 13 minutes, and every draw got
+`juggalo_icp`'s 503.
+
+- **The cycles check warns when an upgrade would leave less than 100 B
+  above the freezing threshold**, with the top-up that would leave 100 B.
+  An outgoing call needs more room than an ingress message: `raw_rand` was
+  refused at about 55 B and sent at about 95 B. The figure is before what
+  the upgrade's own boot spends, so treat it as an upper bound. It's a
+  warning, not a refusal.
+- **A move between Ruby series counts the threshold doubled.** When the
+  canister's Module record says one Ruby series and the target is another,
+  the warning assumes the memory, and so the threshold, doubles, and says so.
+
+## 0.9.4: 18 December 2026
 
 Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
 

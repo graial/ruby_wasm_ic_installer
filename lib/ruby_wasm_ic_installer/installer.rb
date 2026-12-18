@@ -109,7 +109,7 @@ module RubyWasmIcInstaller
       report << "application unchanged: #{app.digest}" if app && !plan.sent.include?(app)
       report.concat(differs_lines(i, [app, *prepared].compact - plan.sent))
       report.concat(check_lines(i)) if plan.sent.any?
-      cycles!(plan, report, dry_run, upgrade_after)
+      cycles!(plan, report, dry_run, upgrade_after, target)
       plan.sent.each do |unit|
         label = unit.equal?(app) ? "application #{app.digest}" : unit.name_version
         report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
@@ -320,8 +320,8 @@ module RubyWasmIcInstaller
     # pending on the old module. Without an upgrade, only a plan that sends
     # files: a lone install_commit costs a few million cycles. A dry run
     # reports what a real run would refuse.
-    def cycles!(plan, report, dry_run, upgrade_after)
-      upgrade = upgrade_after && (upgrade_after[:always] || plan.generation) ? Cycles::Upgrade.of(upgrade_after[:module]) : nil
+    def cycles!(plan, report, dry_run, upgrade_after, target)
+      upgrade = upgrade_after && (upgrade_after[:always] || plan.generation) ? Cycles::Upgrade.of(upgrade_after[:module], series: series_move(target)) : nil
       return if (plan.sent.empty? && upgrade.nil?) || @flags[:cycles_check] == false
       return report << "cycles: not checked (the runner can't read a balance)" unless @runner.respond_to?(:cycles_status)
 
@@ -339,6 +339,14 @@ module RubyWasmIcInstaller
 
       raise Refused, (report + ["refused: nothing was sent: the canister is #{Cycles.fmt(short)} cycles short " \
                                 "of #{what}: #{top_up}"]).join("\n")
+    end
+
+    # [from, to] when the target's Ruby series is not the one the canister's
+    # Module record says it runs; nil when either is unknown.
+    def series_move(target)
+      from = running_record&.series
+      to = target.ruby
+      from && to && from != to ? [from, to] : nil
     end
 
     # Deploys the project as an upgrade, then checks the boot.

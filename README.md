@@ -646,6 +646,18 @@ refused: nothing was sent: the canister is 155_914_300_000 cycles short of this 
 The module's size is the packed module's (`--out`, else `packed_module:`);
 when it can't be read, 32 MB is assumed and the line says so.
 
+**Room left after the upgrade.** After a boot, the builder's reseed calls
+`raw_rand`, and an outgoing call needs more room above the freezing
+threshold than an ingress message does. On the Rails quickstart it was
+refused at about 55 B above the threshold and went through at about 95 B.
+Until it goes through, nothing that draws randomness works (`juggalo_icp`
+answers 503). From 0.9.5 the check warns when the upgrade would leave less
+than 100 B above the threshold, and gives the top-up. When the canister's
+Module record names another Ruby series than the target, the warning counts
+the threshold doubled: a 3.3 → 4.0 upgrade took that canister from 333 MB to
+633 MB, and its threshold from about 281 B to about 511 B. The figure comes
+before what the upgrade's boot spends, so leave more.
+
 If an upgrade is refused anyway after the install was sent (a Candid break,
 say), `deploy` says that the new generation is pending on the module the
 canister runs now. Run `deploy` again once the cause is dealt with: install

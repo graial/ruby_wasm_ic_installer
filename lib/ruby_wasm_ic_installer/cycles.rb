@@ -35,17 +35,30 @@ module RubyWasmIcInstaller
     INSTRUCTIONS_PER_CALL = 50_000_000
     CHUNK = 1_048_576
     INSTALL_CODE_INSTRUCTIONS = 300_000_000_000
+    # What an upgrade should leave above the freezing threshold (0.9.5).
+    # After a boot, ruby_wasm_builder's reseed calls raw_rand, and an
+    # outgoing call needs more room above the threshold than an ingress
+    # message: on the Rails quickstart (18 December 2026) raw_rand was
+    # refused at about 55 billion above and sent at about 95 billion.
+    HEADROOM = 100_000_000_000
+    # A move between Ruby series can grow the canister's memory, and with
+    # it the idle burn and the threshold: 3.3 to 4.0 took the Rails
+    # quickstart from 333 MB to 633 MB, so the threshold is assumed to
+    # double.
+    SERIES_MOVE_GROWTH = 2
+
     # The size assumed when the packed module can't be read: more than a
     # 0.18.0 `full` module's 26 MB.
     ASSUMED_MODULE_BYTES = 32_000_000
 
     # The upgrade after an install: the module's size in bytes, and whether
     # that size is ASSUMED_MODULE_BYTES because the module couldn't be read.
-    Upgrade = Struct.new(:bytes, :assumed, keyword_init: true) do
-      def self.of(path)
-        return new(bytes: File.size(path), assumed: false) if path && File.file?(path)
+    # `series`: [from, to] when the upgrade moves between Ruby series.
+    Upgrade = Struct.new(:bytes, :assumed, :series, keyword_init: true) do
+      def self.of(path, series: nil)
+        return new(bytes: File.size(path), assumed: false, series: series) if path && File.file?(path)
 
-        new(bytes: ASSUMED_MODULE_BYTES, assumed: true)
+        new(bytes: ASSUMED_MODULE_BYTES, assumed: true, series: series)
       end
 
       def chunks = [(bytes + CHUNK - 1) / CHUNK, 1].max
@@ -90,7 +103,32 @@ module RubyWasmIcInstaller
       short = [need - status.cycles, 0].max
       reserve = "#{fmt(status.reserve)} must stay above its freezing threshold"
       line = "cycles: the canister has #{fmt(status.cycles)}; #{calls ? "#{calls}, and #{reserve}" : reserve}"
-      [[line, *(after ? ["cycles: #{after}"] : [])], short]
+      lines = [line, *(after ? ["cycles: #{after}"] : [])]
+      lines << headroom_warning(status, cost, upgrade) if upgrade && short.zero?
+      [lines.compact, short]
+    end
+
+    # A warning when the upgrade would leave less than HEADROOM above the
+    # threshold (that threshold doubled on a move between Ruby series), or
+    # nil. What the upgrade's own execution spends isn't known, so the
+    # figure is before it, and errs high.
+    def headroom_warning(status, cost, upgrade)
+      growth = upgrade.series ? SERIES_MOVE_GROWTH : 1
+      reserve = status.reserve * growth
+      left = status.cycles - cost - upgrade.upload - reserve
+      return nil if left >= HEADROOM
+
+      where = left.negative? ? "#{fmt(-left)} below" : "#{fmt(left)} above"
+      move = if upgrade.series
+               "; the move from Ruby #{upgrade.series.join(' to ')} can double the canister's memory, and so its " \
+                 "freezing threshold, from #{fmt(status.reserve)} to about #{fmt(reserve)}, which this counts"
+             else
+               ""
+             end
+      "warning: after this deploy the canister keeps about #{where} its freezing threshold, before what the " \
+        "upgrade itself spends#{move}: with less than #{fmt(HEADROOM)} above it, its outgoing calls can be " \
+        "refused, raw_rand among them, and nothing that draws randomness works until a top-up: top it up by at " \
+        "least #{fmt(HEADROOM - left)} first (icp canister top-up <canister> --amount #{HEADROOM - left})"
     end
 
     def upgrade_line(upgrade)
