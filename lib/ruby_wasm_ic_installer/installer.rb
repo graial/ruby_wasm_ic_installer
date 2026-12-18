@@ -69,7 +69,11 @@ module RubyWasmIcInstaller
 
     # `dry_run`: plan and report, call nothing that writes. `upgrade`: after
     # sending, deploy the project as an upgrade and verify the boot.
-    def install(lockfile, dry_run: false, upgrade: false)
+    # `upgrade_after` (deploy's): the upgrade that follows this install, for
+    # the cycles check: `{ module: path, always: }`, where `always` false
+    # means only when the install writes a Generation.
+    def install(lockfile, dry_run: false, upgrade: false, upgrade_after: nil)
+      upgrade_after = { module: @config.packed_module, always: true } if upgrade
       i = installed
       target = target_of(i)
       names, drift = linked(target, i)
@@ -105,7 +109,7 @@ module RubyWasmIcInstaller
       report << "application unchanged: #{app.digest}" if app && !plan.sent.include?(app)
       report.concat(differs_lines(i, [app, *prepared].compact - plan.sent))
       report.concat(check_lines(i)) if plan.sent.any?
-      cycles!(plan, report, dry_run)
+      cycles!(plan, report, dry_run, upgrade_after)
       plan.sent.each do |unit|
         label = unit.equal?(app) ? "application #{app.digest}" : unit.name_version
         report << "send #{label} (#{unit.files.size} files, #{unit.bytes} bytes)"
@@ -177,6 +181,10 @@ module RubyWasmIcInstaller
 
     # The protocol the canister half speaks.
     def protocol = installed[:protocol]
+
+    # [running, pending]: the Generations the canister runs and will load at
+    # its next upgrade.
+    def generations = installed.values_at(:running, :pending)
 
     # Sends a Provided Secret's value, read on the host (stdin or a host
     # environment variable), for the next boot. Only a name the config
@@ -307,22 +315,30 @@ module RubyWasmIcInstaller
     end
 
     # Refuses, before the first call, a plan the canister can't pay for
-    # (Cycles). Only a plan that sends files: a lone install_commit costs a
-    # few million cycles. A dry run reports what a real run would refuse.
-    def cycles!(plan, report, dry_run)
-      return if plan.sent.empty? || @flags[:cycles_check] == false
+    # (Cycles), with the upgrade after it when there is one (0.9.4): a
+    # refused upgrade would leave the install sent and its Generation
+    # pending on the old module. Without an upgrade, only a plan that sends
+    # files: a lone install_commit costs a few million cycles. A dry run
+    # reports what a real run would refuse.
+    def cycles!(plan, report, dry_run, upgrade_after)
+      upgrade = upgrade_after && (upgrade_after[:always] || plan.generation) ? Cycles::Upgrade.of(upgrade_after[:module]) : nil
+      return if (plan.sent.empty? && upgrade.nil?) || @flags[:cycles_check] == false
       return report << "cycles: not checked (the runner can't read a balance)" unless @runner.respond_to?(:cycles_status)
 
-      lines, short = Cycles.check(@runner.cycles_status, plan.steps)
+      lines, short = Cycles.check(@runner.cycles_status, plan.steps, upgrade: upgrade)
       report.concat(lines)
       return if short.zero?
 
+      what = upgrade ? "this install and the upgrade after it" : "this install"
       top_up = "top it up by at least #{Cycles.fmt(short)} cycles (icp canister top-up <canister> --amount #{short}), " \
                "or pass --no-cycles-check"
-      return report << "warning: install would be refused: the canister is #{Cycles.fmt(short)} cycles short: #{top_up}" if dry_run
+      if dry_run
+        return report << "warning: #{upgrade ? 'deploy' : 'install'} would be refused: the canister is " \
+                         "#{Cycles.fmt(short)} cycles short of #{what}: #{top_up}"
+      end
 
       raise Refused, (report + ["refused: nothing was sent: the canister is #{Cycles.fmt(short)} cycles short " \
-                                "of this install: #{top_up}"]).join("\n")
+                                "of #{what}: #{top_up}"]).join("\n")
     end
 
     # Deploys the project as an upgrade, then checks the boot.
@@ -673,10 +689,22 @@ module RubyWasmIcInstaller
         entry = history.find { _1[:generation] != i[:running] }
         raise Error, "nothing to roll back to: no generation before the running one has run on this canister" unless entry
       else
-        raise Refused, "generation #{generation} is the running one: nothing to roll back" if generation == i[:running]
+        back = generation == i[:running]
+        raise Refused, "generation #{generation} is the running one, and none other is pending: nothing to roll back" if back && !newer_pending?(i)
 
         entry = history.find { _1[:generation] == generation }
         raise Refused, "generation #{generation} hasn't run on this canister (or is older than the history keeps)" unless entry
+        if back && i[:load_paths] == entry[:load_paths] && i[:application] == entry[:application]
+          raise Refused, "the pending generation #{i[:pending]} already has the running generation #{generation}'s contents"
+        end
+        # Back to the running one, past a pending one that never ran (0.9.4):
+        # it ran on this very module, whatever its Ruby.
+        if back
+          missing = missing_of(i, entry)
+          raise Refused, "#{missing.join(', ')}, which generation #{generation} names, is no longer installed: install instead" if missing.any?
+
+          return entry
+        end
       end
       g = entry[:generation]
       raise Refused, "generation #{g}'s boot failed (#{entry[:boot].delete_prefix('failed ')}): roll back to one that booted" if entry[:boot]&.start_with?("failed")
@@ -693,12 +721,19 @@ module RubyWasmIcInstaller
                        "and allows a Rollback within one)"
       end
 
-      missing = names_of(entry[:load_paths]) - i[:gems]
-      missing << "application #{entry[:application]}" if entry[:application] && !i[:applications].include?(entry[:application])
+      missing = missing_of(i, entry)
       raise Refused, "#{missing.join(', ')}, which generation #{g} names, is no longer installed: install instead" if missing.any?
 
       entry
     end
+
+    def missing_of(i, entry)
+      missing = names_of(entry[:load_paths]) - i[:gems]
+      missing << "application #{entry[:application]}" if entry[:application] && !i[:applications].include?(entry[:application])
+      missing
+    end
+
+    def newer_pending?(i) = !i[:pending].nil? && i[:pending] != i[:running]
 
     # The generation that ran with the pending setup's contents, when the
     # pending one is new: what a Rollback wrote, or a lock sent again.

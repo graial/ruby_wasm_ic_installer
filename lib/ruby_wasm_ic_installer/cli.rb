@@ -44,7 +44,9 @@ module RubyWasmIcInstaller
                the Committed interface (ic-interface.did) only
       deploy   writes a fresh salt, then installs and deploys in the order that spends
                the fewest upgrades, then verifies; no upgrade at all when the packed
-               module is the installed one and nothing was sent (--force: deploy anyway)
+               module is the installed one and nothing was sent (--force: deploy anyway).
+               It refuses before sending anything when the canister can't pay for the
+               install and the upgrade after it (see --no-cycles-check)
       secrets  set: sends a Provided Secret the config declares, read from stdin or
                --from-env; remove: removes a kept secret (a Drawn one is drawn again).
                Either takes effect at the next boot
@@ -63,11 +65,14 @@ module RubyWasmIcInstaller
         --strict                refuse, not warn, when a linked gem's locked version is not the one the
                                 Build links, or when the target is assumed (or strict: true in the config)
         --no-cycles-check       send even when the canister's balance looks too low for the whole
-                                install (install reads it with icp canister status and refuses first)
+                                install, and for deploy and install --upgrade the upgrade after it
+                                (read with icp canister status; refused first, nothing sent)
         --config PATH           the config file (default: #{Config::FILE} in the project root)
         --budget BYTES          the largest batch, in bytes of Candid (default: #{Plan::DEFAULT_BUDGET})
         --out WASM              where pack writes the module (else the config's packed_module)
-        --cycles N              cycles for a canister deploy creates
+        --cycles N              the cycles deploy creates a new canister with (icp deploy --cycles);
+                                never a top-up: an existing canister gets nothing from it (top up with
+                                icp canister top-up <canister> --amount N)
         --allow-breaking        let this upgrade break the Candid interface (passes --yes to icp
                                 deploy); without it a breaking upgrade stops, naming the methods
         -h, --help, --version

@@ -16,11 +16,48 @@ module RubyWasmIcInstaller
   # instruction. How many instructions the canister half spends per byte is
   # not measured: INSTRUCTIONS_PER_BYTE and INSTRUCTIONS_PER_CALL are
   # generous guesses, so the estimate errs high.
+  #
+  # From 0.9.4, `deploy` and `install --upgrade` also count the upgrade that
+  # follows the install, since a refused upgrade leaves the install sent
+  # and its Generation pending on the old module. `icp deploy` uploads the
+  # module in chunks of CHUNK bytes, each an ingress message the canister
+  # pays for, then calls install_chunked_code. Before install_code starts,
+  # the IC takes the cost of its whole instruction limit
+  # (INSTALL_CODE_INSTRUCTIONS, 300 billion) from the balance, and gives
+  # back what the upgrade doesn't use. So the canister must have the
+  # uploads, that prepayment and its freezing reserve in hand, although a
+  # real upgrade spends far less (about 143 billion for a 26 MB `full`
+  # module, uploads included, on the Rails quickstart).
   module Cycles
     PER_CALL = 5_000_000 + 1_200_000
     PER_BYTE = 2_000
     INSTRUCTIONS_PER_BYTE = 500
     INSTRUCTIONS_PER_CALL = 50_000_000
+    CHUNK = 1_048_576
+    INSTALL_CODE_INSTRUCTIONS = 300_000_000_000
+    # The size assumed when the packed module can't be read: more than a
+    # 0.18.0 `full` module's 26 MB.
+    ASSUMED_MODULE_BYTES = 32_000_000
+
+    # The upgrade after an install: the module's size in bytes, and whether
+    # that size is ASSUMED_MODULE_BYTES because the module couldn't be read.
+    Upgrade = Struct.new(:bytes, :assumed, keyword_init: true) do
+      def self.of(path)
+        return new(bytes: File.size(path), assumed: false) if path && File.file?(path)
+
+        new(bytes: ASSUMED_MODULE_BYTES, assumed: true)
+      end
+
+      def chunks = [(bytes + CHUNK - 1) / CHUNK, 1].max
+
+      # What the uploads and the install_chunked_code message cost: spent
+      # even when install_code is refused.
+      def upload = (chunks * PER_CALL) + (bytes * PER_BYTE) + PER_CALL
+
+      # What install_code takes before it starts, at 1 cycle per Wasm32
+      # instruction; what it doesn't use comes back.
+      def prepaid = 5_000_000 + INSTALL_CODE_INSTRUCTIONS
+    end
 
     # The canister's balance as `icp canister status --json` reports it.
     Status = Struct.new(:cycles, :idle_cycles_burned_per_day, :freezing_threshold, keyword_init: true) do
@@ -38,20 +75,30 @@ module RubyWasmIcInstaller
 
     # [lines, shortfall]: what to report, and the cycles missing (0 when the
     # canister has enough). `status` nil: the balance couldn't be read.
-    def check(status, steps)
+    # `upgrade` (Upgrade), when an upgrade follows the install's calls.
+    def check(status, steps, upgrade: nil)
       cost = estimate(steps)
       bytes = steps.sum { _1.args.bytesize }
-      plan = "#{steps.size} calls, #{fmt(bytes)} bytes"
+      calls = steps.empty? ? nil : "this install's calls cost about #{fmt(cost)} (#{steps.size} calls, #{fmt(bytes)} bytes)"
+      after = upgrade && upgrade_line(upgrade)
       unless status
         return [["cycles: not checked: icp canister status gave no balance (a controller can read it); " \
-                 "this install's calls cost about #{fmt(cost)} (#{plan})"], 0]
+                 "#{[calls, after].compact.join('; ')}"], 0]
       end
 
-      need = cost + status.reserve
+      need = cost + status.reserve + (upgrade ? upgrade.upload + upgrade.prepaid : 0)
       short = [need - status.cycles, 0].max
-      line = "cycles: the canister has #{fmt(status.cycles)}; this install's calls cost about #{fmt(cost)} " \
-             "(#{plan}), and #{fmt(status.reserve)} must stay above its freezing threshold"
-      [[line], short]
+      reserve = "#{fmt(status.reserve)} must stay above its freezing threshold"
+      line = "cycles: the canister has #{fmt(status.cycles)}; #{calls ? "#{calls}, and #{reserve}" : reserve}"
+      [[line, *(after ? ["cycles: #{after}"] : [])], short]
+    end
+
+    def upgrade_line(upgrade)
+      size = upgrade.assumed ? "assumed #{fmt(upgrade.bytes)} bytes: the packed module couldn't be read" \
+                             : "#{fmt(upgrade.bytes)} bytes"
+      "the upgrade after it uploads the module (#{size}, #{upgrade.chunks} chunks) for about " \
+        "#{fmt(upgrade.upload)}, and install_code needs #{fmt(upgrade.prepaid)} in hand before it starts " \
+        "(its #{fmt(INSTALL_CODE_INSTRUCTIONS)} instructions, prepaid; what the upgrade doesn't use comes back)"
     end
 
     # 1234567 => "1_234_567", as icp-cli writes cycles.

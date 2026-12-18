@@ -18,7 +18,10 @@ module RubyWasmIcInstaller
   #   When the packed module is the one installed (its sha256 is the module
   #   hash `icp canister status` reports) and install sent nothing, there is
   #   nothing to boot: no upgrade, only `verify` (decision 19). `force`
-  #   deploys anyway.
+  #   deploys anyway. Install's cycles check counts the upgrade too (0.9.4),
+  #   so a canister that can't pay for both is refused before anything is
+  #   sent. An upgrade refused all the same says that the new Generation is
+  #   pending on the old module, and how to finish or step back.
   # - no canister yet (installed can't be called), or an older protocol:
   #   `icp deploy`, then `install`, then `install --upgrade` if something is
   #   pending, else `verify`.
@@ -46,13 +49,14 @@ module RubyWasmIcInstaller
 
       if protocol && protocol >= CANISTER_PROTOCOL
         report << "install first: the upgrade that icp deploy makes boots the new module and Generation together"
-        lines = @installer.install(@lockfile)
+        changed = !unchanged_module?
+        lines = @installer.install(@lockfile, upgrade_after: { module: @packed_module, always: changed })
         report.concat(lines)
-        if !pending?(lines) && unchanged_module?
+        if !pending?(lines) && !changed
           report << "the packed module is the one installed and nothing was sent: no upgrade"
         else
           report << "call icp deploy --mode upgrade"
-          @breaking.deploy(report)
+          upgrade_after_install(report, lines)
         end
         report.concat(@installer.verify)
       else
@@ -67,6 +71,33 @@ module RubyWasmIcInstaller
     end
 
     private
+
+    # The upgrade, which, when refused after install wrote a Generation,
+    # says that it waits on the module the canister runs now.
+    def upgrade_after_install(report, install_lines)
+      @breaking.deploy(report)
+    rescue Runner::CallError => e
+      raise unless pending?(install_lines)
+
+      raise Runner::CallError, [e.message, *pending_lines(e.message)].join("\n")
+    end
+
+    def pending_lines(message)
+      running, pending = begin
+        @installer.generations
+      rescue StandardError
+        []
+      end
+      pending = "#{pending} " if pending
+      retry_note = message.match?(/out of cycles/i) ? " (top it up by more than the IC asks: a retry uploads the module again)" : ""
+      back = running ? "ruby_wasm_ic_installer rollback <canister> #{running}" : "ruby_wasm_ic_installer rollback <canister> <running generation>"
+      ["the upgrade was refused after install had sent: setup generation #{pending}is pending, on the module the " \
+       "canister runs now, and loads at its next upgrade",
+       "to finish: deal with what stopped the upgrade#{retry_note} and run deploy again: install sends nothing new, " \
+       "and the upgrade boots the new module with that generation",
+       "to step back instead: #{back} writes a generation with the running one's contents, so that an upgrade of " \
+       "the module it runs now doesn't load what was installed for the new one"]
+    end
 
     def pending?(install_lines) = install_lines.any? { _1.start_with?("upgrade the canister to load it") }
 

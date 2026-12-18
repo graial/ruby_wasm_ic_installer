@@ -98,6 +98,67 @@ RSpec.describe RubyWasmIcInstaller::Deploy do
     expect(deploys.first).to eq(mode: nil, cycles: "2t")
   end
 
+  describe "the cycles for the whole deploy (0.9.4)" do
+    let(:wasm) { File.join(@dir, "deploy/backend.wasm").tap { FileUtils.mkdir_p(File.dirname(_1)) && File.binwrite(_1, "\0" * 26_000_000) } }
+
+    def status(cycles) = RubyWasmIcInstaller::Cycles::Status.new(cycles: cycles, idle_cycles_burned_per_day: 86_400_000,
+                                                                 freezing_threshold: 1_000_000)
+
+    it "refuses before sending anything when the canister can pay for the install but not the upgrade" do
+      @canister.cycles_status = status(200_000_000_000)
+      expect { deploy(packed_module: wasm) }
+        .to raise_error(RubyWasmIcInstaller::Installer::Refused,
+                        /uploads the module \(26_000_000 bytes, 25 chunks\).*nothing was sent: the canister is [\d_]+ cycles short of this install and the upgrade after it/m)
+      expect(@canister.calls.map(&:first).uniq).to eq(["installed"])
+      expect(@canister.deploys).to eq(0)
+    end
+
+    it "deploys when the balance covers both" do
+      @canister.cycles_status = status(500_000_000_000)
+      report = deploy(packed_module: wasm)
+      expect(report).to include(match(/\Acycles: the upgrade after it uploads the module/))
+      expect(@canister.deploys).to eq(1)
+    end
+
+    it "checks an upgrade of the module alone, when install sends nothing" do
+      deploy(packed_module: wasm)
+      File.binwrite(wasm, "\1" * 26_000_000)
+      @canister.cycles_status = status(1_000_000_000)
+      expect { deploy(packed_module: wasm) }.to raise_error(RubyWasmIcInstaller::Installer::Refused, /short of this install and the upgrade after it/)
+      expect(@canister.deploys).to eq(1)
+    end
+
+    it "counts no upgrade when there will be none" do
+      deploy(packed_module: wasm)
+      @canister.module_hash = Digest::SHA256.file(wasm).hexdigest
+      @canister.cycles_status = status(0)
+      expect(deploy(packed_module: wasm).grep(/cycles/)).to eq([])
+    end
+  end
+
+  it "says, when the upgrade is refused after install sent, that the new generation is pending and how to step back" do
+    deploy
+    allow(@canister).to receive(:deploy)
+      .and_raise(RubyWasmIcInstaller::Runner::CallError, "icp deploy backend --mode upgrade failed (icp-cli's message follows):\n" \
+                                                         "Canister x is out of cycles: please top up the canister with at least 86_048_083_464 additional cycles")
+    @factory.build("rack", "3.1.9", "lib/rack.rb" => "")
+    newer = RubyWasmIcInstaller::Lockfile.new("GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (3.1.9)\n\nPLATFORMS\n  ruby\n\n" \
+                                          "DEPENDENCIES\n  rack\n")
+    installer = RubyWasmIcInstaller::Installer.new(
+      runner: @canister, gem_files: RubyWasmIcInstaller::GemFiles.new(cache: File.join(@dir, "cache"), fetcher: @factory.fetcher)
+    )
+    run = described_class.new(installer: installer, runner: @canister, salt_file: salt, lockfile: newer)
+    expect { run.run }.to raise_error(RubyWasmIcInstaller::Runner::CallError) { |e|
+      expect(e.message.lines.map(&:chomp)).to include(
+        "the upgrade was refused after install had sent: setup generation 2 is pending, on the module the canister runs now, and loads at its next upgrade",
+        "to finish: deal with what stopped the upgrade (top it up by more than the IC asks: a retry uploads the module again) " \
+        "and run deploy again: install sends nothing new, and the upgrade boots the new module with that generation",
+        "to step back instead: ruby_wasm_ic_installer rollback <canister> 1 writes a generation with the running one's contents, " \
+        "so that an upgrade of the module it runs now doesn't load what was installed for the new one"
+      )
+    }
+  end
+
   it "speaks the protocol the canister half it vendors speaks" do
     expect(RubyWasmIcInstaller::CANISTER_PROTOCOL).to eq(RubyWasmIcInstaller::Canister::PROTOCOL)
   end

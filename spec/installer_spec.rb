@@ -86,6 +86,24 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect(installed[:gems]).to eq(%w[rack-3.1.8 roda-3.109.0 ruby_wasm_ic_minimal-0.1.5])
     end
 
+    it "with --upgrade, counts the upgrade too: the module's upload and install_code's prepaid instructions (0.9.4)" do
+      Dir.mktmpdir do |dir|
+        wasm = File.join(dir, "backend.wasm")
+        File.binwrite(wasm, "\0" * 3_000_000)
+        up = installer(config: config("packed_module: #{wasm}\n"))
+        @canister.cycles_status = status(100_000_000_000)
+        expect(up.install(lock, dry_run: true, upgrade: true))
+          .to include("cycles: the upgrade after it uploads the module (3_000_000 bytes, 3 chunks) for about " \
+                      "6_024_800_000, and install_code needs 300_005_000_000 in hand before it starts (its " \
+                      "300_000_000_000 instructions, prepaid; what the upgrade doesn't use comes back)",
+                      match(/\Awarning: deploy would be refused: the canister is [\d_]+ cycles short of this install and the upgrade after it/))
+        expect { up.install(lock, upgrade: true) }
+          .to raise_error(described_class::Refused, /refused: nothing was sent: the canister is [\d_]+ cycles short of this install and the upgrade after it/)
+        expect(@canister.calls.map(&:first).uniq).to eq(["installed"])
+        expect(@canister.deploys).to eq(0)
+      end
+    end
+
     it "goes on, saying so, when the balance can't be read, and doesn't check a run that sends no files" do
       expect(@installer.install(lock)).to include(match(/\Acycles: not checked: icp canister status gave no balance/))
       @canister.cycles_status = status(0)
@@ -382,6 +400,22 @@ RSpec.describe RubyWasmIcInstaller::Installer do
         .to raise_error(described_class::Refused, /generation 2's boot failed \(RuntimeError: no database\)/)
       installer(config: config("keep: 1\n")).prune
       expect { @installer.rollback(1) }.to raise_error(described_class::Refused, /rack-3.1.8, which generation 1 names, is no longer installed/)
+    end
+
+    it "goes back to the running generation past a pending one that never ran, on any Ruby (0.9.4)" do
+      IC.const_set(:BUILD, "full")
+      IC.const_set(:RELEASE, "0.18.0")
+      @canister.build = "full"
+      @canister.release = "0.18.0"
+      ran("3.1.8")
+      @installer.install(lockfile(%w[rack 3.1.9]))
+      report = @installer.rollback(1)
+      expect(report).to include("rollback: generation 3 has generation 1's contents (rack-3.1.8/lib)")
+      expect(installed).to include(running: 1, pending: 3, load_paths: ["rack-3.1.8/lib"])
+      expect { @installer.rollback(1) }
+        .to raise_error(described_class::Refused, /the pending generation 3 already has the running generation 1's contents/)
+    ensure
+      %i[BUILD RELEASE].each { IC.send(:remove_const, _1) if IC.const_defined?(_1) }
     end
 
     it "refuses every Rollback on a canister running a Release that publishes two Rubies, as 0.9.x can't tell which ran" do

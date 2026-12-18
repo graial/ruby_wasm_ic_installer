@@ -35,6 +35,25 @@ RSpec.describe RubyWasmIcInstaller::Cycles do
     expect(lines.first).to start_with("cycles: not checked: icp canister status gave no balance")
   end
 
+  it "costs an upgrade its chunk uploads and install_chunked_code, and wants install_code's instruction limit in hand" do
+    u = c::Upgrade.new(bytes: (2 * 1_048_576) + 1, assumed: false)
+    expect(u.chunks).to eq(3)
+    expect(u.upload).to eq((4 * 6_200_000) + (2_000 * ((2 * 1_048_576) + 1)))
+    expect(u.prepaid).to eq(300_005_000_000)
+    expect(c::Upgrade.of(nil)).to have_attributes(bytes: 32_000_000, assumed: true)
+  end
+
+  it "adds the upgrade to the shortfall, and checks an upgrade with no install calls before it" do
+    u = c::Upgrade.new(bytes: 1_000, assumed: false)
+    need = u.upload + u.prepaid + 100
+    lines, short = c.check(c::Status.new(cycles: need - 1, idle_cycles_burned_per_day: 86_400, freezing_threshold: 100), [], upgrade: u)
+    expect(short).to eq(1)
+    expect(lines.first).to eq("cycles: the canister has #{c.fmt(need - 1)}; 100 must stay above its freezing threshold")
+    expect(lines.last).to start_with("cycles: the upgrade after it uploads the module (1_000 bytes, 1 chunks)")
+    expect(c.check(nil, [], upgrade: c::Upgrade.of(nil)).first.first)
+      .to include("assumed 32_000_000 bytes: the packed module couldn't be read")
+  end
+
   it "reads and writes cycles as icp-cli does, with _ separators" do
     expect(c.parse("1_234_567")).to eq(1_234_567)
     expect(c.parse("0")).to eq(0)

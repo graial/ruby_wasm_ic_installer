@@ -6,7 +6,33 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
-## 0.9.3: unreleased
+## 0.9.4: unreleased
+
+Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
+
+From the Rails quickstart's incident of 18 December: `deploy` sent the
+install, then the IC refused the upgrade for cycles, leaving the new
+generation pending on the old module.
+
+- **`deploy` checks the cycles for the whole deploy before it sends
+  anything,** and so does `install --upgrade`: the install's calls, plus the
+  upgrade after it whenever there will be one. The upgrade counts the
+  module's upload in 1 MiB chunks and `install_chunked_code`, and the
+  300 billion cycles the IC wants in hand for `install_code`'s instruction
+  limit before it starts. An upgrade of the module alone, with nothing to
+  install, is checked too. The refusal says "short of this install and the
+  upgrade after it".
+- **An upgrade refused after the install was sent** says that the new
+  generation is pending on the module the canister runs now, how to finish
+  (run `deploy` again: install sends nothing new), and how to step back.
+- **`rollback CANISTER <running generation>`** is accepted when another
+  generation is pending: it writes the running one's contents again, so a
+  later upgrade of the old module loads what it ran. It is allowed on any
+  Ruby, since that generation ran on the module the canister runs.
+- **`--cycles` in the help**: what a canister `deploy` creates starts with,
+  never a top-up.
+
+## 0.9.3: 18 December 2026
 
 Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
 

@@ -395,7 +395,10 @@ nothing declares), so the list doesn't hide a later mistake.
 `ruby_wasm_ic_installer deploy CANISTER` writes a fresh salt, then runs 
 `install` and then `icp deploy`, then `verify`. When the packed module is
 the one installed and nothing was sent, it skips the upgrade; `--force`
-upgrades anyway.
+upgrades anyway. Before it sends anything, it checks that the canister can
+pay for the install and the upgrade after it (see "The canister's cycles").
+`--cycles N` is only what a canister `deploy` creates starts with: it never
+tops up a canister that exists. Use `icp canister top-up` for that.
 
 In a Rakefile:
 
@@ -618,6 +621,38 @@ balance. When `icp canister status` gives none, `install` says it didn't check
 and sends. A run that sends no files isn't checked. `--no-cycles-check` skips
 the check.
 
+**The upgrade after the install.** `deploy` and `install --upgrade` send the
+install, then upgrade. From 0.9.4 they count the upgrade too, whenever there
+will be one, and refuse before sending anything when the canister can't pay
+for both. Before 0.9.4, a refused upgrade left the install sent, its
+generation pending on the old module. The upgrade costs:
+
+- **the module's upload:** `icp deploy` uploads it in 1 MiB chunks, each an
+  ingress message the canister pays for (2,000 cycles a byte), then calls
+  `install_chunked_code`. A refused upgrade still pays for this: about 52
+  billion cycles for a 26 MB `full` module.
+- **install_code's instructions, in hand:** before `install_code` starts,
+  the IC takes the cost of its whole instruction limit, 300 billion
+  instructions at 1 cycle each, and gives back what the upgrade doesn't
+  use. So the canister needs about 300 billion above its freezing reserve
+  after the upload, although a real upgrade spends far less.
+
+```
+cycles: the canister has 200_000_000_000; this install's calls cost about 1_156_100_000 (3 calls, 395_000 bytes), and 2_592_000_000 must stay above its freezing threshold
+cycles: the upgrade after it uploads the module (26_000_000 bytes, 25 chunks) for about 52_161_200_000, and install_code needs 300_005_000_000 in hand before it starts (its 300_000_000_000 instructions, prepaid; what the upgrade doesn't use comes back)
+refused: nothing was sent: the canister is 155_914_300_000 cycles short of this install and the upgrade after it: top it up by at least 155_914_300_000 cycles (icp canister top-up <canister> --amount 155914300000), or pass --no-cycles-check
+```
+
+The module's size is the packed module's (`--out`, else `packed_module:`);
+when it can't be read, 32 MB is assumed and the line says so.
+
+If an upgrade is refused anyway after the install was sent (a Candid break,
+say), `deploy` says that the new generation is pending on the module the
+canister runs now. Run `deploy` again once the cause is dealt with: install
+sends nothing new. Or step back with `rollback <canister> <running
+generation>`, which from 0.9.4 accepts the running generation when another
+is pending, so that a later upgrade of the old module loads what it ran.
+
 ## Verifying a boot
 
 The canister half wraps `require` and records each error that escapes an
@@ -739,6 +774,8 @@ target refuses.
 - **The cycles estimate assumes a 13-node subnet.** On a larger subnet the
   fees scale with the node count (a 34-node subnet costs about 2.6 times as
   much). An estimate that's too low can still leave an install half-sent.
+  The upgrade's 300 billion instructions are the IC's limit for
+  `install_code` on an application subnet as of December 2026.
 - **ruby_wasm_builder 0.13.0 or later.** For an older Base Module, use
   ruby_wasm_ic_installer 0.3.x.
 - **The encoding check runs on your machine's Ruby,** which knows the same
