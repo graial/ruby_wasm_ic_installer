@@ -60,6 +60,7 @@ module RubyWasmIcInstaller
     def fetch
       dir = File.join(@cache, "builder", release)
       FileUtils.mkdir_p(dir)
+      default_note
       base = checked(dir, base_name, pin("base_sha256", base_label), "base_sha256")
       record!(base)
       tarball = checked(dir, packer_name, pin("packer_sha256", release), "packer_sha256")
@@ -132,9 +133,20 @@ module RubyWasmIcInstaller
                      "#{s == Rules::DEFAULT_SERIES ? '' : " (Ruby #{s} Base Modules start at 0.18.0)"}"
     end
 
-    # The mark of pack's base_sha256 pin. Ruby 3.3's keeps the mark it had
-    # before 0.18.0 published a second Ruby, so no pin is replaced.
-    def base_label = ["#{build} #{release}", *("ruby #{series}" unless series == Rules::DEFAULT_SERIES)].join(" ")
+    # The mark of pack's base_sha256 pin, which names the Ruby series. A mark
+    # without one (written before 0.9.1) reads as Ruby 3.3 (pin), so no pin
+    # is replaced.
+    def base_label = "#{build} #{release} ruby #{series}"
+
+    # A note when the Default series was taken on a Release that publishes
+    # more than one (ADR 0006): the default moves in a later minor release.
+    def default_note
+      return if @config.ruby || Rules.series_of(release).size < 2
+
+      @io.puts("note: ruby #{Rules::DEFAULT_SERIES}, the default: Release #{release} publishes Ruby " \
+               "#{Rules.series_of(release).join(' and ')}; set ruby: in #{Config::FILE} to choose (the default " \
+               "moves to 4.0 in a later minor release)")
+    end
 
     # The checked Base Module's own record must say what was asked for: a
     # Release whose file names stop saying the Ruby is caught here. A module
@@ -243,10 +255,15 @@ module RubyWasmIcInstaller
       path && File.file?(path) ? File.readlines(path).find { _1.start_with?("#{key}:") } : nil
     end
 
-    # The config's pin, unless pack wrote it for another Build or Release.
+    # The config's pin, unless pack wrote it for another Build, Release or
+    # Ruby series. A mark that names no series is Ruby 3.3's.
     def pin(key, label)
       marked = config_line(key)&.match(PINNED_BY)
-      marked && marked[1] != label ? nil : @config.public_send(key)
+      marked && !same_mark?(marked[1], label) ? nil : @config.public_send(key)
+    end
+
+    def same_mark?(mark, label)
+      mark == label || (!mark.include?(" ruby ") && "#{mark} ruby #{Rules::DEFAULT_SERIES}" == label)
     end
 
     # Writes the checked file's sha256 as the pin when there is none (or a

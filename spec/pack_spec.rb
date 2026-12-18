@@ -108,10 +108,10 @@ RSpec.describe RubyWasmIcInstaller::Pack do
         # my project
         build: full
         release: 0.15.0 # pinned here
-        base_sha256: '#{sha(@base)}' # full 0.15.0, pinned by pack
+        base_sha256: '#{sha(@base)}' # full 0.15.0 ruby 3.3, pinned by pack
         packer_sha256: '#{sha(@tarball)}' # 0.15.0, pinned by pack
       YAML
-      expect(@io.string).to include("pinned base_sha256 for full 0.15.0", "(commit it)")
+      expect(@io.string).to include("pinned base_sha256 for full 0.15.0 ruby 3.3", "(commit it)")
       written = File.read(config_file)
       pack(RubyWasmIcInstaller::Config.read(config_file)).fetch
       expect(File.read(config_file)).to eq(written)
@@ -128,10 +128,18 @@ RSpec.describe RubyWasmIcInstaller::Pack do
     it "replaces its own pin for another Build or Release, never a hand-written one" do
       publish_sums
       pack(config("build: full\nrelease: 0.15.0\nbase_sha256: '#{"1" * 64}' # minimal 0.15.0, pinned by pack\n")).fetch
-      expect(File.read(config_file)).to include("base_sha256: '#{sha(@base)}' # full 0.15.0, pinned by pack\n")
+      expect(File.read(config_file)).to include("base_sha256: '#{sha(@base)}' # full 0.15.0 ruby 3.3, pinned by pack\n")
       expect { pack(config("build: full\nrelease: 0.15.0\nbase_sha256: '#{"1" * 64}'\n")).fetch }
         .to raise_error(described_class::Refused, /base_sha256 says 1{64}/)
       expect(File.read(config_file)).to include("base_sha256: '#{"1" * 64}'\n")
+    end
+
+    it "keeps a pin marked before 0.9.1, with no Ruby series, as Ruby 3.3's" do
+      publish_sums
+      old = "build: full\nrelease: 0.15.0\nbase_sha256: '#{sha(@base)}' # full 0.15.0, pinned by pack\n"
+      pack(config(old)).fetch
+      expect(File.read(config_file)).to start_with(old)
+      expect(@io.string).not_to include("pinned base_sha256")
     end
 
     it "writes no config when there is none" do
@@ -353,6 +361,26 @@ RSpec.describe RubyWasmIcInstaller::Pack do
       expect(File.read(File.join(@dir, RubyWasmIcInstaller::Config::FILE)))
         .to include("base_sha256: '#{sha(base)}' # full 0.18.0 ruby 4.0, pinned by pack\n")
       expect(@fetched).not_to include(match(/ruby-3.3/))
+      expect(@io.string).not_to include("the default")
+    end
+
+    it "notes the Default series when a Release publishes two Rubies and ruby: is not set" do
+      rel = "https://gitlab.com/api/v4/projects/86092698/packages/generic/ruby-wasm-builder/0.18.0/"
+      name = "ruby-3.3-wasm32-unknown-icp-full-0.18.0.wasm"
+      base = WasmFixture.module_with_record(release: "0.18.0", ruby: "3.3.14")
+      @served[rel + name] = base
+      @served["#{rel}#{name}.sha256"] = "#{sha(base)}  #{name}\n"
+      @served["#{rel}packer-0.18.0.tar.gz"] = @tarball
+      @served["#{rel}packer-0.18.0.tar.gz.sha256"] = "#{sha(@tarball)}  packer-0.18.0.tar.gz\n"
+      pack(config("build: full\nrelease: 0.18.0\n")).fetch
+      expect(@io.string).to include("note: ruby 3.3, the default: Release 0.18.0 publishes Ruby 3.3 and 4.0; set ruby:",
+                                    "pinned base_sha256 for full 0.18.0 ruby 3.3")
+    end
+
+    it "notes nothing for a Release that publishes one Ruby" do
+      publish_sums
+      pack.fetch
+      expect(@io.string).not_to include("the default")
     end
   end
 end

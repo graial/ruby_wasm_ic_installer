@@ -12,7 +12,8 @@ module RubyWasmIcInstaller
   # sha256 when the lock has one, refused if it has extensions, and opened
   # for its require_paths alone, with magic comments checked.
   class GemFiles
-    Prepared = Struct.new(:name_version, :require_paths, :files, keyword_init: true) do
+    # `required_ruby`: the gemspec's required_ruby_version (a Gem::Requirement).
+    Prepared = Struct.new(:name_version, :require_paths, :files, :required_ruby, keyword_init: true) do
       def bytes = files.sum { _2.bytesize }
     end
 
@@ -35,7 +36,8 @@ module RubyWasmIcInstaller
       paths = spec.require_paths.select { |rp| files.keys.any? { _1.start_with?("#{rp}/") } }
       raise Refused, "#{locked.name_version} has no files under #{spec.require_paths.join(', ')}" if paths.empty?
 
-      Prepared.new(name_version: locked.name_version, require_paths: paths, files: files)
+      Prepared.new(name_version: locked.name_version, require_paths: paths, files: files,
+                   required_ruby: spec.required_ruby_version || ::Gem::Requirement.default)
     end
 
     # The stand-ins a fetched ruby_wasm_ic_minimal carries: the libraries it

@@ -3,10 +3,10 @@
 # The Installer reconciling the declared target (config, flags) with what the
 # canister reports, on a minimal and on a full canister, in memory.
 RSpec.describe RubyWasmIcInstaller::Installer do
-  def lockfile(*gems)
+  def lockfile(*gems, ruby: nil)
     specs = gems.map { |n, v| "    #{n} (#{v})" }.join("\n")
     RubyWasmIcInstaller::Lockfile.new("GEM\n  remote: https://rubygems.org/\n  specs:\n#{specs}\n\nPLATFORMS\n  ruby\n\n" \
-                                      "DEPENDENCIES\n  rack\n")
+                                      "DEPENDENCIES\n  rack\n#{ruby ? "\nRUBY VERSION\n   ruby #{ruby}\n" : ''}")
   end
 
   def build(config: RubyWasmIcInstaller::Config.empty, flags: {})
@@ -160,6 +160,46 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect(build.status).to include("target: full (build from the canister)")
     end
 
+  end
+
+  # 0.9.1's decision 8: each gem about to be sent is checked against the Ruby
+  # the target carries, on this machine, before anything is sent.
+  describe "the target's Ruby" do
+    before do
+      @factory.build("old_gem", "1.0.0", { "lib/old_gem.rb" => "" }, required_ruby_version: "< 4.0")
+      @factory.build("new_gem", "1.0.0", { "lib/new_gem.rb" => "" }, required_ruby_version: ">= 3.4")
+    end
+
+    it "refuses a gem whose required_ruby_version excludes the target's Ruby, sending nothing" do
+      cfg = config("build: full\nrelease: 0.18.0\nruby: 4.0\n")
+      expect { build(config: cfg).install(lockfile(%w[rack 3.1.8], %w[old_gem 1.0.0])) }
+        .to raise_error(described_class::Refused, /refused: nothing was sent:\n  old_gem-1.0.0 requires Ruby < 4.0, and the target carries Ruby 4.0.0/)
+      expect(@canister.calls.map(&:first)).to eq(["installed"])
+      expect(build(config: cfg).install(lockfile(%w[rack 3.1.8], %w[new_gem 1.0.0]))).to include(match(/send new_gem-1.0.0/))
+    end
+
+    it "checks against the Ruby a Release carries where the tables say it" do
+      expect { build(config: config("build: full\nrelease: 0.17.2\n")).install(lockfile(%w[new_gem 1.0.0])) }
+        .to raise_error(described_class::Refused, /new_gem-1.0.0 requires Ruby >= 3.4, and the target carries Ruby 3.3.14/)
+    end
+
+    it "warns when it excludes only one Ruby the target may carry, which --strict refuses" do
+      cfg = config("build: full\nrelease: 0.18.0\n")
+      expect(build(config: cfg).install(lockfile(%w[old_gem 1.0.0]), dry_run: true))
+        .to include(match(/warning: old_gem-1.0.0 requires Ruby < 4.0, which excludes Ruby 4.0.0, one the target may carry/))
+      expect { build(config: cfg, flags: { strict: true }).install(lockfile(%w[old_gem 1.0.0])) }
+        .to raise_error(described_class::Refused, /refused \(strict\).*\n  old_gem-1.0.0 requires Ruby < 4.0/m)
+    end
+
+    it "warns when the lock was made on another Ruby series than the target's" do
+      cfg = config("build: full\nrelease: 0.18.0\nruby: 4.0\n")
+      expect(build(config: cfg).install(lockfile(%w[rack 3.1.8], ruby: "3.3.6p108"), dry_run: true))
+        .to include(match(/warning: the lock was made with Ruby 3.3.6 \(its RUBY VERSION\), and the target carries Ruby 4.0: lock again on Ruby 4.0/))
+      expect(build(config: cfg).install(lockfile(%w[rack 3.1.8], ruby: "4.0.1"), dry_run: true))
+        .not_to include(match(/the lock was made/))
+      expect { build(config: cfg, flags: { strict: true }).install(lockfile(%w[rack 3.1.8], ruby: "3.3.6")) }
+        .to raise_error(described_class::Refused, /refused \(strict\)/)
+    end
   end
 
   describe "Known Releases" do

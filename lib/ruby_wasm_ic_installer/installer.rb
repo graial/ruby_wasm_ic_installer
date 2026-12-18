@@ -83,10 +83,13 @@ module RubyWasmIcInstaller
       skipped, wanted = locked.partition { skip.key?(_1.name) }
       skipped.each { report << "skip #{_1.name_version}: #{skip[_1.name]}" }
       warnings, notes = linked_versions(target, skipped, Rules.linked_gems(names))
-      warnings = target.warnings + warnings + unlocked
+      warnings = target.warnings + warnings + unlocked + lock_ruby(lockfile, target)
       report.concat(warnings.map { "warning: #{_1}" }, notes.map { "note: #{_1}" })
       strict!(target, warnings, report)
       prepared = wanted.map { @gem_files.prepare(_1) }
+      ruby_warnings = required_ruby!(target, prepared, report)
+      report.concat(ruby_warnings.map { "warning: #{_1}" })
+      strict!(target, ruby_warnings, report) if ruby_warnings.any?
       report.concat(unlinked_requires(target, prepared))
       app = @app_files&.prepare
 
@@ -131,8 +134,9 @@ module RubyWasmIcInstaller
     # A Rollback: a new generation with the contents of one that ran before
     # (by default the newest one that isn't running), taking effect at the
     # next upgrade. Refused for one that didn't run here, the running one,
-    # one whose boot failed, one that ran on another Target, and one whose
-    # contents were pruned.
+    # one whose boot failed, one that ran on another Target, one whose
+    # contents were pruned, and any on a canister running a Release that
+    # publishes two Rubies, as protocol 7's history doesn't say which ran.
     def rollback(generation = nil, dry_run: false, upgrade: false)
       i = installed
       if i[:protocol] < 5
@@ -450,6 +454,46 @@ module RubyWasmIcInstaller
       raise Refused, (report + ["refused (strict): nothing was sent:"] + msgs.map { "  #{_1}" }).join("\n")
     end
 
+    # The lock's RUBY VERSION against the target's Ruby series: its gems were
+    # resolved for the Ruby it names. A warning, as --strict refuses.
+    def lock_ruby(lockfile, target)
+      have = lockfile.respond_to?(:ruby_series) ? lockfile.ruby_series : nil
+      series = Rules.series(target)
+      return [] unless have && series && have != series
+
+      ["the lock was made with Ruby #{lockfile.ruby_version} (its RUBY VERSION), and the target carries Ruby " \
+       "#{Rules.ruby_label(target)}: lock again on Ruby #{series}, so its gems are resolved for the Ruby that loads them"]
+    end
+
+    # Each gem about to be sent against the Ruby the target carries, on this
+    # machine, before anything is sent: the canister loads it by load path,
+    # so nothing there checks its required_ruby_version. Refused when it
+    # excludes every Ruby the target may carry; a warning (returned) when only
+    # some, which declaring ruby: and release: settles.
+    def required_ruby!(target, prepared, report)
+      rubies = Rules.rubies(target)
+      refused = []
+      warnings = []
+      prepared.each do |gem|
+        req = gem.respond_to?(:required_ruby) ? gem.required_ruby : nil
+        next if req.nil? || rubies.empty?
+
+        excluded = rubies.reject { req.satisfied_by?(::Gem::Version.new(_1)) }
+        next if excluded.empty?
+
+        said = "#{gem.name_version} requires Ruby #{req}"
+        if excluded.size == rubies.size
+          refused << "#{said}, and the target carries Ruby #{rubies.join(' or ')}: lock a version that supports it"
+        else
+          warnings << "#{said}, which excludes Ruby #{excluded.join(' and ')}, one the target may carry: declare " \
+                      "release: and ruby:"
+        end
+      end
+      return warnings if refused.empty?
+
+      raise Refused, (report + ["refused: nothing was sent:"] + refused.map { "  #{_1}" }).join("\n")
+    end
+
     def refuse!(target, gems, report)
       msgs = Rules.refused(target, gems)
       return if msgs.empty?
@@ -631,6 +675,12 @@ module RubyWasmIcInstaller
       runs = [i[:build], i[:release]]
       if ran_on.all? && runs.all? && ran_on != runs
         raise Refused, "generation #{g} ran on #{ran_on.join(' ')}; this canister runs #{runs.join(' ')}: install instead"
+      end
+
+      if Rules.two_series?(i[:release])
+        raise Refused, "the canister runs Release #{i[:release]}, which publishes more than one Ruby, and its history " \
+                       "doesn't say which Ruby generation #{g} ran on: install instead (0.10.0 records the Ruby, " \
+                       "and allows a Rollback within one)"
       end
 
       missing = names_of(entry[:load_paths]) - i[:gems]

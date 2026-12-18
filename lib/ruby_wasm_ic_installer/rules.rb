@@ -172,6 +172,16 @@ module RubyWasmIcInstaller
       labels.size == 1 ? labels.first : serieses(target).join(" or ")
     end
 
+    # The Ruby versions the target may carry, to check a gem's
+    # required_ruby_version against: its record's; else each row's Ruby, or
+    # its series as `<series>.0` where the builder hasn't said the Ruby.
+    def rubies(target)
+      record = record_of(target)
+      return [record.ruby] if record&.ruby
+
+      rows(target).map { _1.ruby || "#{_1.series}.0" }.uniq
+    end
+
     # The require names the target links: its record's when there is one;
     # else on an unknown Release every name its rows link for its Build, so
     # none is sent as a compiled gem.
@@ -207,6 +217,15 @@ module RubyWasmIcInstaller
     # Gems the target's Ruby has as part of itself and no Build links
     # (`pathname` on 4.0), when every Ruby it may carry has them.
     def core(target) = serieses(target).map { CORE.fetch(_1) }.reduce(:&) || []
+
+    # Whether a Release may publish more than one Ruby series: one that does
+    # (0.18.0), or one newer than the Known Releases.
+    def two_series?(release)
+      return false unless release?(release)
+
+      v = ::Gem::Version.new(release)
+      v > NEWEST_KNOWN || series_of(release).size > 1
+    end
 
     def record_of(target) = target.respond_to?(:record) ? target.record : nil
 

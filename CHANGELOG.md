@@ -6,6 +6,28 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
+## 0.9.1: unreleased
+
+Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
+
+- **Gems are checked against the target's Ruby.** `install` refuses a gem
+  whose `required_ruby_version` excludes the Ruby the target carries, on your
+  machine before anything is sent; where the target may be either Ruby, it
+  warns. A lock whose `RUBY VERSION` is of another series than the target's
+  gets a `warning:` (`--strict` refuses).
+- **Rollback is refused on a canister running 0.18.0 or later.** 0.9.0 let a
+  Rollback cross from Ruby 3.3 to 4.0 on one Release, though gems linked on
+  one Ruby may not be on the other: the canister's history doesn't record
+  the Ruby. Install instead; 0.10.0 records it.
+- **`pack` notes the default Ruby.** On a Release that publishes two Rubies
+  and a config without `ruby:`, `pack` says it took 3.3, the default, which
+  moves to 4.0 in a later minor release (ADR 0006).
+- **Pins name their Ruby**: `# full 0.18.0 ruby 3.3, pinned by pack`. A mark
+  without one is read as Ruby 3.3's and kept.
+- **`RequireRecorder` stays on Object**: a comment and a spec say why (on
+  Ruby 4.0, a Kernel alias by RubyGems or Zeitwerk would break a
+  Kernel-prepended `require`). No change in behaviour.
+
 ## 0.9.0: 18 December 2026
 
 Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.

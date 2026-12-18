@@ -92,7 +92,11 @@ the running or pending setup needs (Rack loads files lazily, through
 
 **Rollback.** `rollback CANISTER [GENERATION]` writes a new generation with
 the contents of one that ran before, by default the immediately previous one;
-it takes effect at the next upgrade, or at once with `--upgrade`.
+it takes effect at the next upgrade, or at once with `--upgrade`. It is
+refused for a generation that ran on another Build or Release, and on a
+canister running a Release that publishes two Rubies (0.18.0 on), since the
+canister's history doesn't say which Ruby a generation ran on: install
+instead. 0.10.0 records the Ruby, and allows a Rollback within one.
 `status`. A rollback changes neither the packed Application (that is an 
 `icp deploy` of an older module) nor the Application's own data in `/data`: 
 
@@ -349,8 +353,9 @@ fetched, or one copied in by hand) is kept and checked against the Release's
 two disagree, and stays in the cache when the Release can't be reached.
 
 The first time `pack` checks a file, it writes its sha256 into the config as
-`base_sha256:` or `packer_sha256:`, marked `# full 0.16.0, pinned by pack`
-(`# full 0.18.0 ruby 4.0, pinned by pack` for a Ruby 4.0 module).
+`base_sha256:` or `packer_sha256:`, marked `# full 0.18.0 ruby 4.0, pinned by pack`
+(the packer's with its Release alone). A mark without a Ruby, which `pack`
+wrote before 0.9.1, is read as Ruby 3.3's and kept.
 Commit them: a Release whose files later change is then refused. When you
 change `build:` or `release:`, `pack` replaces its own pins; it never
 changes one you wrote.
@@ -478,6 +483,14 @@ On the target, `install` and `status`:
   Ruby 4.0 has Prism built in too, on both Builds, and `require "prism"` loads it; the lock's `prism`, a
   different gem with a C extension, can't replace it.
 - refuse any other compiled gem: add it to ruby_wasm_builder, not here.
+- refuse a gem whose `required_ruby_version` excludes the Ruby the target
+  carries (the Module record's, such as 4.0.1; else the table's, or the
+  series as 4.0.0). The canister loads gems by load path, so nothing there
+  would check it. When the target may be either Ruby (0.18.0 without
+  `ruby:`), a gem that excludes only one gets a `warning:` instead. A lock
+  whose `RUBY VERSION` is of another series than the target's gets a
+  `warning:` too: lock again on the target's Ruby. All of this runs on your
+  machine, before anything is sent.
 
 The tables behind this are in this gem (`Rules`); a new row is a release.
 They have a row per Ruby a Release carries: 3.3.3 from 0.13.0 to 0.17.1,

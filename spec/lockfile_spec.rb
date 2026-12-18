@@ -19,6 +19,12 @@ RSpec.describe RubyWasmIcInstaller::Lockfile do
     expect(l.gems.first.name_version).to eq("rack-3.1.8")
   end
 
+  it "reads the Ruby its RUBY VERSION section names, and its series" do
+    l = described_class.new(lock("    rack (3.1.8)", extra: "\nRUBY VERSION\n   ruby 3.3.6p108\n\n"))
+    expect([l.ruby_version, l.ruby_series]).to eq(["3.3.6", "3.3"])
+    expect(described_class.new(lock("    rack (3.1.8)")).ruby_version).to be_nil
+  end
+
   it "takes the ruby platform's entry when a gem is locked for several" do
     l = described_class.new(lock("    nokogumbo (2.0.5)\n    nokogumbo (2.0.5-x86_64-linux)",
                                  platforms: %w[ruby x86_64-linux]))

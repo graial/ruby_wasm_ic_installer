@@ -7,14 +7,15 @@ module RubyWasmIcInstaller
 
   # An Application's Gemfile.lock, read with Bundler's own parser (W29, Q8):
   # each locked gem as a name and version, in the lock's order, with the
-  # sha256 the lock's CHECKSUMS section gives for its `ruby` platform, if any.
-  # Nothing is resolved or installed: the lock is the author's decision.
+  # sha256 the lock's CHECKSUMS section gives for its `ruby` platform, if any,
+  # and the Ruby its RUBY VERSION section names, if it has one. Nothing is
+  # resolved or installed: the lock is the author's decision.
   class Lockfile
     Gem = Struct.new(:name, :version, :sha256, keyword_init: true) do
       def name_version = "#{name}-#{version}"
     end
 
-    attr_reader :gems
+    attr_reader :gems, :ruby_version
 
     def self.read(path)
       raise Error, "no lockfile at #{path}: run `bundle lock` first" unless File.file?(path)
@@ -26,7 +27,11 @@ module RubyWasmIcInstaller
       @path = path
       parser = Bundler::LockfileParser.new(text)
       @gems = to_gems(parser.specs, checksums(text))
+      @ruby_version = parser.ruby_version.to_s[/\Aruby (\d+\.\d+\.\d+)/, 1]
     end
+
+    # The Ruby series the lock was made with ("3.3"), or nil.
+    def ruby_series = ruby_version && ruby_version[/\A\d+\.\d+/]
 
     private
 

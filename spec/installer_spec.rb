@@ -384,6 +384,19 @@ RSpec.describe RubyWasmIcInstaller::Installer do
       expect { @installer.rollback(1) }.to raise_error(described_class::Refused, /rack-3.1.8, which generation 1 names, is no longer installed/)
     end
 
+    it "refuses every Rollback on a canister running a Release that publishes two Rubies, as 0.9.x can't tell which ran" do
+      IC.const_set(:BUILD, "full")
+      IC.const_set(:RELEASE, "0.18.0")
+      @canister.build = "full"
+      @canister.release = "0.18.0"
+      ran("3.1.8")
+      ran("3.1.9")
+      expect { @installer.rollback(1, dry_run: true) }
+        .to raise_error(described_class::Refused, /runs Release 0.18.0, which publishes more than one Ruby.*install instead/)
+    ensure
+      %i[BUILD RELEASE].each { IC.send(:remove_const, _1) if IC.const_defined?(_1) }
+    end
+
     it "refuses a generation that ran on another Target" do
       IC.const_set(:BUILD, "full")
       IC.const_set(:RELEASE, "0.14.0")

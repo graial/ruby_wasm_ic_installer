@@ -15,11 +15,19 @@ The ruby_wasm_builder version a module was published as. `0.0.0` (a CI dry run's
 _Avoid_: builder version
 
 **Target**:
-The Build and Release an install is for. When the module about to be installed has a Module record, the Target is what that record says, and every declared Build or Release must agree with it. Otherwise the Target is what the developer declared, or else what the canister reports, or else assumed `minimal`.
+The Build, Release and Ruby series an install is for. When the module about to be installed has a Module record, the Target is what that record says, and every declared Build, Release or Ruby series must agree with it. Otherwise the Target is what the developer declared, or else what the canister reports, or else assumed `minimal`.
 _Avoid_: environment, platform
 
+**Ruby series**:
+The major and minor version of the Ruby a Base Module carries (`3.3`, `4.0`). A Release may publish one Base Module per Build and Ruby series, and the developer picks the series, never a patch level.
+_Avoid_: Ruby version (that is the patch level, such as `4.0.1`, which a Module record reports and nobody declares)
+
+**Default series**:
+The Ruby series assumed when none is declared, on a Release that publishes it. It belongs to the Installer's version, not to the Release, so changing `release:` never changes the Ruby series.
+_Avoid_: default Ruby, recommended Ruby
+
 **Module record**:
-What a Base Module from Release 0.15.0 on records about itself, readable without booting it: its Build and Release, its Ruby, its Linked extensions with their gems and versions, and its encodings.
+What a Base Module from Release 0.15.0 on records about itself, readable without booting it: its Build and Release, its Ruby version, its Linked extensions with their gems and versions, and its encodings.
 _Avoid_: manifest, build info, pack metadata
 
 **Known Releases**:
@@ -27,7 +35,7 @@ The range of Releases, from oldest to newest, whose facts the Installer's tables
 _Avoid_: supported versions, compatible builders
 
 **Transition**:
-A Target that differs from the Build or Release the canister runs now, until the canister is upgraded.
+A Target that differs from the Build, Release or Ruby series the canister runs now, until the canister is upgraded.
 
 **Linked extension**:
 A C extension compiled into a Build's module, named by its require name (`json/ext/parser`, `date_core`). A gem whose name a linked extension maps to is a **linked gem**.
@@ -76,7 +84,7 @@ A numbered setup naming the gem versions and the Installed Application a caniste
 _Avoid_: deploy, release (a Release is the builder's)
 
 **Rollback**:
-A new Generation with the same contents as one that ran before. It changes neither the packed Application nor the Application's own data.
+A new Generation with the same contents as one that ran before. It changes neither the packed Application nor the Application's own data. It is refused when that Generation was resolved for another Build or Ruby series than the canister's, since what was Skipped there may not be linked here.
 
 ### What a canister sets up at boot
 

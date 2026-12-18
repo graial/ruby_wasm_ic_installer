@@ -15,7 +15,8 @@ class GemFactory
 
   # files: { "lib/x.rb" => "source" }, braced or not (a braceless one arrives
   # as keywords with String keys).
-  def build(name, version, files = nil, require_paths: ["lib"], extensions: [], platform: "ruby", **more)
+  def build(name, version, files = nil, require_paths: ["lib"], extensions: [], platform: "ruby",
+            required_ruby_version: nil, **more)
     files = (files || {}).merge(more.transform_keys(&:to_s))
     src = File.join(@dir, "src", "#{name}-#{version}")
     files.each do |rel, body|
@@ -31,6 +32,7 @@ class GemFactory
       s.require_paths = require_paths
       s.extensions = extensions
       s.platform = platform
+      s.required_ruby_version = required_ruby_version if required_ruby_version
     end
     out = Dir.chdir(src) { Gem::Package.build(spec) }
     FileUtils.mkdir_p(File.join(@dir, "server"))
