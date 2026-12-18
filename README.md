@@ -224,7 +224,10 @@ unchanged. `Bundler.require` requires nothing: require your gems by name.
 
 `Gem` is there when first used (`Gem::Version`, `Gem.loaded_specs`): the
 first use loads RubyGems, once a boot, and an app that never uses it pays
-nothing.
+nothing. Linked gems have no gemspec on the canister, on either Ruby
+(the builder's note on 0.18.0): `require "bigdecimal"` works, but
+`gem "bigdecimal"` and `Gem::Specification.find_by_name("bigdecimal")` raise
+`Gem::MissingSpecError`, so an app shouldn't call them for a linked gem.
 
 **Please avoid writing into the app files in production.** Changes will be
 overwritten during upgrades. Write to `/data` outside the Installer's paths
@@ -480,12 +483,12 @@ On the target, `install` and `status`:
   before 0.1.5 on `minimal`). `install` checks the lock;
   `status` checks what the pending and running setups would load.
 - refuse a locked **built-in gem**: Ruby 3.3 (3.3.3 and 3.3.14) has Prism 0.19.0 built in, and
-  Ruby 4.0 has Prism built in too, on both Builds, and `require "prism"` loads it; the lock's `prism`, a
+  Ruby 4.0.10 has Prism 1.8.2, on both Builds, and `require "prism"` loads it; the lock's `prism`, a
   different gem with a C extension, can't replace it.
 - refuse any other compiled gem: add it to ruby_wasm_builder, not here.
 - refuse a gem whose `required_ruby_version` excludes the Ruby the target
-  carries (the Module record's, such as 4.0.1; else the table's, or the
-  series as 4.0.0). The canister loads gems by load path, so nothing there
+  carries (the Module record's, such as 4.0.10; else the table's, or the
+  series as `<series>.0` where no row says). The canister loads gems by load path, so nothing there
   would check it. When the target may be either Ruby (0.18.0 without
   `ruby:`), a gem that excludes only one gets a `warning:` instead. A lock
   whose `RUBY VERSION` is of another series than the target's gets a
@@ -494,7 +497,7 @@ On the target, `install` and `status`:
 
 The tables behind this are in this gem (`Rules`); a new row is a release.
 They have a row per Ruby a Release carries: 3.3.3 from 0.13.0 to 0.17.1,
-3.3.14 on 0.17.2, and on 0.18.0 one for 3.3 and one for 4.0. When the
+3.3.14 on 0.17.2, and on 0.18.0 one for 3.3.14 and one for 4.0.10. When the
 target has no Release (none declared, and the canister doesn't report one),
 or 0.18.0 without `ruby:`, the Installer checks against every row it could
 be, and a linked version that differs between them names each.
@@ -518,7 +521,8 @@ gem by its first segment (`json/ext/parser` to `json`), and `date_core` to
 
 `full` on Ruby 4.0 (0.18.0 on) links 23: the same but `nkf`, `pathname`
 and `ripper`. `pathname` is part of Ruby 4.0 itself, so a locked
-`pathname` is skipped there too ("part of Ruby 4.0"). Its Ruby half (`json.rb`,
+`pathname` is skipped there too ("part of Ruby 4.0.10"). `cgi/escape` has no
+gem on 4.0, so a locked `cgi` gets a note, as `monitor` does. Its Ruby half (`json.rb`,
 `psych.rb` …) is the module's own Ruby's, shipped in the module.
 
 Where the list comes from: the canister reports it (`IC::LINKED_EXTENSIONS`,
@@ -539,27 +543,26 @@ note: monitor-0.3.0 is locked; full carries monitor as part of Ruby 3.3.3, not a
 The versions mirrored are ruby_wasm_builder's, from each Ruby's default
 gemspecs:
 
-| gem | Ruby 3.3.3 (0.13.0 to 0.17.1) | Ruby 3.3.14 (0.17.2) |
-| --- | --- | --- |
-| `bigdecimal` | 3.1.5 | 3.1.5 |
-| `cgi` | 0.4.1 | 0.4.2 |
-| `date` | 3.3.4 | 3.3.4 |
-| `digest` | 3.1.1 | 3.1.1 |
-| `etc` | 1.4.3 | 1.4.3 |
-| `fcntl` | 1.1.0 | 1.1.0 |
-| `json` | 2.7.1 | 2.7.2 |
-| `nkf` | 0.1.3 | 0.1.3 |
-| `openssl` | 3.2.0 | 3.2.4 |
-| `pathname` | 0.3.0 | 0.3.0 |
-| `psych` | 5.1.2 | 5.1.2 |
-| `stringio` | 3.1.1 | 3.1.1 |
-| `strscan` | 3.0.9 | 3.0.9 |
-| `zlib` | 3.1.1 | 3.1.2 |
+| gem | Ruby 3.3.3 (0.13.0 to 0.17.1) | Ruby 3.3.14 (0.17.2) | Ruby 3.3.14 (0.18.0) | Ruby 4.0.10 (0.18.0) |
+| --- | --- | --- | --- | --- |
+| `bigdecimal` | 3.1.5 | 3.1.5 | 3.1.5 | 4.0.1 |
+| `cgi` | 0.4.1 | 0.4.2 | 0.4.2 | (part of Ruby) |
+| `date` | 3.3.4 | 3.3.4 | 3.3.4 | 3.5.1 |
+| `digest` | 3.1.1 | 3.1.1 | 3.1.1 | 3.2.1 |
+| `etc` | 1.4.3 | 1.4.3 | 1.4.3 | 1.4.6 |
+| `fcntl` | 1.1.0 | 1.1.0 | 1.1.0 | 1.3.0 |
+| `json` | 2.7.1 | 2.7.2 | 2.7.2 | 2.18.3 |
+| `nkf` | 0.1.3 | 0.1.3 | 0.1.3 | (not linked) |
+| `openssl` | 3.2.0 | 3.2.4 | 4.1.0 | 4.1.0 |
+| `pathname` | 0.3.0 | 0.3.0 | 0.3.0 | (part of Ruby) |
+| `psych` | 5.1.2 | 5.1.2 | 5.1.2 | 5.3.1 |
+| `stringio` | 3.1.1 | 3.1.1 | 3.1.1 | 3.2.0 |
+| `strscan` | 3.0.9 | 3.0.9 | 3.0.9 | 3.1.6 |
+| `zlib` | 3.1.1 | 3.1.2 | 3.1.2 | 3.2.3 |
 
-On 0.18.0 the fork has said only these, and the Module record says the rest:
-`openssl` 4.1.0 on both Rubies (OpenSSL trimmed: no DH, DSA, 3DES, the old or
-regional ciphers, SLH-DSA, OCSP or timestamping), and `bigdecimal` 4.0.1 on
-4.0. A locked gem whose version no row states gets a `note:`.
+On 0.18.0, `openssl` 4.1.0 runs on a trimmed OpenSSL 3.5.10: no DH, DSA,
+3DES, the old or regional ciphers, SLH-DSA, CMS, OCSP or timestamping. The
+Module record, when there is one, wins over every row.
 
 `monitor`, `objspace`, `coverage`, `ripper`, `continuation` and
 `rbconfig` are part of Ruby there, not gems: a lock that pins one gets a

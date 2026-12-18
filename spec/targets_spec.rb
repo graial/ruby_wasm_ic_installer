@@ -143,11 +143,13 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     it "names each Ruby's version when the Release doesn't say which, warning only of a version none links" do
       @factory.build("zlib", "3.1.2", { "ext/zlib/extconf.rb" => "", "lib/zlib.rb" => "" }, extensions: ["ext/zlib/extconf.rb"])
       report = build(config: config("build: full\n")).install(lockfile(%w[json 2.9.1], %w[zlib 3.1.2], %w[date 3.3.4]))
-      expect(report).to include("warning: json-2.9.1 is locked; full links json 2.7.1 or 2.7.2, by Release: " \
+      expect(report).to include("warning: json-2.9.1 is locked; full links json 2.7.1 or 2.7.2 or 2.18.3, by Release: " \
                                 "declare release: and ruby: to know which",
-                                "note: zlib-3.1.2 is locked; full links zlib 3.1.1 or 3.1.2, by Release: " \
+                                "note: zlib-3.1.2 is locked; full links zlib 3.1.1 or 3.1.2 or 3.2.3, by Release: " \
                                 "declare release: and ruby: to know which")
-      expect(report.grep(/date/)).to eq(["skip date-3.3.4: linked into the full module, so it is not sent"])
+      expect(report.grep(/date/)).to eq(["skip date-3.3.4: linked into the full module, so it is not sent",
+                                         "note: date-3.3.4 is locked; full links date 3.3.4 or 3.5.1, by Release: " \
+                                         "declare release: and ruby: to know which"])
     end
 
     it "takes a dry run's module (release 0.0.0) as no Release: no transition, but its list counts on its Build" do
@@ -173,7 +175,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     it "refuses a gem whose required_ruby_version excludes the target's Ruby, sending nothing" do
       cfg = config("build: full\nrelease: 0.18.0\nruby: 4.0\n")
       expect { build(config: cfg).install(lockfile(%w[rack 3.1.8], %w[old_gem 1.0.0])) }
-        .to raise_error(described_class::Refused, /refused: nothing was sent:\n  old_gem-1.0.0 requires Ruby < 4.0, and the target carries Ruby 4.0.0/)
+        .to raise_error(described_class::Refused, /refused: nothing was sent:\n  old_gem-1.0.0 requires Ruby < 4.0, and the target carries Ruby 4.0.10/)
       expect(@canister.calls.map(&:first)).to eq(["installed"])
       expect(build(config: cfg).install(lockfile(%w[rack 3.1.8], %w[new_gem 1.0.0]))).to include(match(/send new_gem-1.0.0/))
     end
@@ -186,7 +188,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     it "warns when it excludes only one Ruby the target may carry, which --strict refuses" do
       cfg = config("build: full\nrelease: 0.18.0\n")
       expect(build(config: cfg).install(lockfile(%w[old_gem 1.0.0]), dry_run: true))
-        .to include(match(/warning: old_gem-1.0.0 requires Ruby < 4.0, which excludes Ruby 4.0.0, one the target may carry/))
+        .to include(match(/warning: old_gem-1.0.0 requires Ruby < 4.0, which excludes Ruby 4.0.10, one the target may carry/))
       expect { build(config: cfg, flags: { strict: true }).install(lockfile(%w[old_gem 1.0.0])) }
         .to raise_error(described_class::Refused, /refused \(strict\).*\n  old_gem-1.0.0 requires Ruby < 4.0/m)
     end
@@ -194,7 +196,7 @@ RSpec.describe RubyWasmIcInstaller::Installer do
     it "warns when the lock was made on another Ruby series than the target's" do
       cfg = config("build: full\nrelease: 0.18.0\nruby: 4.0\n")
       expect(build(config: cfg).install(lockfile(%w[rack 3.1.8], ruby: "3.3.6p108"), dry_run: true))
-        .to include(match(/warning: the lock was made with Ruby 3.3.6 \(its RUBY VERSION\), and the target carries Ruby 4.0: lock again on Ruby 4.0/))
+        .to include(match(/warning: the lock was made with Ruby 3.3.6 \(its RUBY VERSION\), and the target carries Ruby 4.0.10: lock again on Ruby 4.0/))
       expect(build(config: cfg).install(lockfile(%w[rack 3.1.8], ruby: "4.0.1"), dry_run: true))
         .not_to include(match(/the lock was made/))
       expect { build(config: cfg, flags: { strict: true }).install(lockfile(%w[rack 3.1.8], ruby: "3.3.6")) }
@@ -529,9 +531,9 @@ RSpec.describe RubyWasmIcInstaller::Installer do
                                                     %w[haml_like 1.0.0]))
       expect(report).to include(
         "target: full 0.18.0 ruby 4.0 (build from #{four.path}, release from #{four.path}, ruby from #{four.path})",
-        "skip pathname-0.4.0: part of Ruby 4.0, so it is not sent",
+        "skip pathname-0.4.0: part of Ruby 4.0.10, so it is not sent",
         "warning: bigdecimal-3.1.5 is locked; full links bigdecimal 4.0.1, which is what will load",
-        "unlinked: haml_like-1.0.0's lib/haml_like/parser.rb requires ripper, which full on Ruby 4.0 doesn't link: " \
+        "unlinked: haml_like-1.0.0's lib/haml_like/parser.rb requires ripper, which full on Ruby 4.0.10 doesn't link: " \
         "it raises LoadError if that file is loaded"
       )
       expect(@factory.fetched).to contain_exactly("rack-3.1.8", "haml_like-1.0.0")

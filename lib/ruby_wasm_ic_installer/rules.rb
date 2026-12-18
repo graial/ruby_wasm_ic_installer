@@ -21,6 +21,12 @@ module RubyWasmIcInstaller
                    "pathname" => "0.3.0", "psych" => "5.1.2", "stringio" => "3.1.1", "strscan" => "3.0.9",
                    "zlib" => "3.1.1" }.freeze
     FULL_3_3_14 = FULL_3_3_3.merge("cgi" => "0.4.2", "json" => "2.7.2", "openssl" => "3.2.4", "zlib" => "3.1.2").freeze
+    # The builder's note of 18 December 2026 on 0.18.0: 3.3 as 0.17.2 but
+    # openssl 4.1.0; 4.0.10's gems. `cgi/escape` has no gem on 4.0.
+    FULL_3_3_14_0_18 = FULL_3_3_14.merge("openssl" => "4.1.0").freeze
+    FULL_4_0_10 = { "bigdecimal" => "4.0.1", "date" => "3.5.1", "digest" => "3.2.1", "etc" => "1.4.6",
+                    "fcntl" => "1.3.0", "json" => "2.18.3", "openssl" => "4.1.0", "psych" => "5.3.1",
+                    "stringio" => "3.2.0", "strscan" => "3.1.6", "zlib" => "3.2.3" }.freeze
 
     # One row per Ruby a Release range publishes: from, to (inclusive), the
     # Ruby series, the Ruby itself (nil when the builder hasn't said), and
@@ -35,10 +41,10 @@ module RubyWasmIcInstaller
     ROWS = [
       ["0.13.0", "0.17.1", "3.3", "3.3.3", FULL_3_3, FULL_3_3_3],
       ["0.17.2", "0.17.2", "3.3", "3.3.14", FULL_3_3, FULL_3_3_14],
-      # The fork's note of 17 December 2026 (its ADR-0078): OpenSSL trimmed
-      # and openssl 4.1.0 on both Rubies; bigdecimal 4.0.1 on 4.0.
-      ["0.18.0", "0.18.0", "3.3", nil, FULL_3_3, { "openssl" => "4.1.0" }],
-      ["0.18.0", "0.18.0", "4.0", nil, FULL_4_0, { "bigdecimal" => "4.0.1", "openssl" => "4.1.0" }]
+      # The fork's note of 17 December 2026 (its ADR-0078), and the builder's
+      # of 18 December, which states the Rubies and every gem version.
+      ["0.18.0", "0.18.0", "3.3", "3.3.14", FULL_3_3, FULL_3_3_14_0_18],
+      ["0.18.0", "0.18.0", "4.0", "4.0.10", FULL_4_0, FULL_4_0_10]
     ].map do |from, to, series, ruby, full, versions|
       Row.new(releases: ::Gem::Requirement.new(">= #{from}", "<= #{to}"), series: series, ruby: ruby,
               linked: { "full" => full }.freeze, versions: { "full" => versions.freeze }.freeze).freeze
@@ -57,7 +63,7 @@ module RubyWasmIcInstaller
     # one of these names gets a note, never a warning.
     PART_OF_RUBY = {
       "3.3" => %w[continuation coverage monitor objspace rbconfig ripper],
-      "4.0" => %w[continuation coverage monitor objspace rbconfig pathname]
+      "4.0" => %w[cgi continuation coverage monitor objspace rbconfig pathname]
     }.freeze
 
     # Gems a Ruby has as part of itself that no Build links as an extension:
@@ -66,9 +72,8 @@ module RubyWasmIcInstaller
 
     # Built-in gems: compiled into the Ruby both Builds carry, not linked as
     # an extension, so `require` finds them with nothing sent. A locked
-    # version is another gem, which cannot replace the built-in one. 4.0's
-    # Prism version is not in the fork's note.
-    BUILT_IN = { "3.3" => { "prism" => "0.19.0" }, "4.0" => { "prism" => nil } }.freeze
+    # version is another gem, which cannot replace the built-in one.
+    BUILT_IN = { "3.3" => { "prism" => "0.19.0" }, "4.0" => { "prism" => "1.8.2" } }.freeze
 
     # The builder Releases these tables were checked against (ADR 0001). A
     # target before the oldest is refused; one after the newest is warned of.

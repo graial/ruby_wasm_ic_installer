@@ -8,7 +8,7 @@ Installs pure-Ruby gems into a deployed Ruby canister (packed by ruby_wasm_build
 
 **Build**:
 Which variant of ruby_wasm_builder's Base Module a canister runs: `minimal` or `full`.
-_Avoid_: flavour, edition
+_Avoid_: flavour, edition, Profile (the builder's own word for it)
 
 **Release**:
 The ruby_wasm_builder version a module was published as. `0.0.0` (a CI dry run's module) is not a Release.

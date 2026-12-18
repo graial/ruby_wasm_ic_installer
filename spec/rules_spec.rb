@@ -55,12 +55,13 @@ RSpec.describe RubyWasmIcInstaller::Rules do
   end
 
   it "takes every known Ruby's versions when the Release doesn't say its Ruby" do
-    expect(r.linked_versions(target("full"), "json")).to eq(%w[2.7.1 2.7.2])
-    expect(r.linked_versions(target("full", "0.18.1"), "date")).to eq(["3.3.4"])
+    expect(r.linked_versions(target("full"), "json")).to eq(%w[2.7.1 2.7.2 2.18.3])
+    expect(r.linked_versions(target("full", "0.18.1"), "date")).to eq(%w[3.3.4 3.5.1])
     expect(r.linked(target("full")).size).to eq(26)
   end
 
-  # The fork's note of 17 December 2026 (its ADR-0078), for 0.18.0.
+  # The fork's note of 17 December 2026 (its ADR-0078), and the builder's of
+  # 18 December, for 0.18.0.
   describe "0.18.0, which publishes Ruby 3.3 and 4.0" do
     it "publishes both series, and neither before it" do
       expect(r.series_of("0.18.0")).to eq(%w[3.3 4.0])
@@ -69,41 +70,45 @@ RSpec.describe RubyWasmIcInstaller::Rules do
       expect(r::SERIES).to eq(%w[3.3 4.0])
     end
 
-    it "keeps 3.3 full's 26 names, with openssl 4.1.0" do
+    it "keeps 3.3 full's 26 names and 0.17.2's Ruby 3.3.14 gems, with openssl 4.1.0" do
       on = target("full", "0.18.0", ruby: "3.3")
       expect(r.linked(on)).to eq(r::FULL_3_3)
       expect(r.linked_versions(on, "openssl")).to eq(["4.1.0"])
-      expect(r.linked_versions(on, "json")).to eq([]) # the note doesn't say: the record does
+      expect(r.linked_versions(on, "json")).to eq(["2.7.2"])
+      expect(r.ruby_label(on)).to eq("3.3.14")
     end
 
-    it "links 23 names on 4.0 full: no nkf, no ripper, no pathname; bigdecimal 4.0.1 and openssl 4.1.0" do
+    it "links 23 names on 4.0.10 full: no nkf, no ripper, no pathname; the builder's gem versions" do
       on = target("full", "0.18.0", ruby: "4.0")
       expect(r.linked(on)).to eq(%w[bigdecimal cgi/escape continuation coverage date_core digest digest/bubblebabble
                                     digest/md5 digest/rmd160 digest/sha1 digest/sha2 etc fcntl json/ext/generator
                                     json/ext/parser monitor objspace openssl psych rbconfig/sizeof stringio strscan zlib])
       expect(r.linked_versions(on, "bigdecimal")).to eq(["4.0.1"])
       expect(r.linked_versions(on, "openssl")).to eq(["4.1.0"])
+      expect(r.linked_versions(on, "json")).to eq(["2.18.3"])
+      expect(r.linked_versions(on, "cgi")).to eq([])
+      expect(r.part_of_ruby?(on, "cgi")).to be(true) # cgi/escape has no gem on 4.0
       expect(r.part_of_ruby?(on, "pathname")).to be(true)
       expect(r.part_of_ruby?(on, "ripper")).to be(false)
       expect(r.core(on)).to eq(["pathname"])
-      expect(r.ruby_label(on)).to eq("4.0")
+      expect(r.ruby_label(on)).to eq("4.0.10")
     end
 
     it "takes both Rubies when 0.18.0's Ruby isn't declared" do
       on = target("full", "0.18.0")
       expect(r.linked(on).size).to eq(26)
-      expect(r.linked_versions(on, "bigdecimal")).to eq(["4.0.1"])
+      expect(r.linked_versions(on, "bigdecimal")).to eq(%w[3.1.5 4.0.1])
       expect(r.series(on)).to be_nil
       expect(r.core(on)).to eq([])
       expect(r.ruby_label(on)).to eq("3.3 or 4.0")
     end
 
-    it "refuses Prism on 4.0 too, without a version the note doesn't give" do
+    it "refuses Prism on 4.0 too, which has Prism 1.8.2 built in" do
       expect(r.refused(target("full", "0.18.0", ruby: "4.0"), [%w[prism 1.5.0]]))
-        .to eq(["prism-1.5.0: Ruby 4.0 has Prism built in, which `require \"prism\"` loads; the locked version cannot " \
+        .to eq(["prism-1.5.0: Ruby 4.0 has Prism 1.8.2 built in, which `require \"prism\"` loads; the locked version cannot " \
                 "replace it: remove prism from the lock, or leave it out of what you install"])
       expect(r.refused(target("full"), [%w[prism 1.5.0]]).first).to start_with(
-        "prism-1.5.0: Ruby 3.3 has Prism 0.19.0 built in, Ruby 4.0 has Prism built in, which"
+        "prism-1.5.0: Ruby 3.3 has Prism 0.19.0 built in, Ruby 4.0 has Prism 1.8.2 built in, which"
       )
     end
   end

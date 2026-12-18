@@ -6,7 +6,21 @@ version knows is listed under **Known Releases**, not encoded in the number.
 **Protocol** is the version of the canister half's interface. When it changes,
 re-run `setup` and upgrade once.
 
-## 0.9.1: unreleased
+## 0.9.2: unreleased
+
+Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
+
+- **0.18.0's rows, from the builder's note of 18 December.** 3.3 `full` is
+  Ruby 3.3.14 with 0.17.2's gems and `openssl` 4.1.0. 4.0 `full` is Ruby
+  4.0.10, with every gem version (`json` 2.18.3, `date` 3.5.1, …) and Prism
+  1.8.2 built in. `cgi/escape` has no gem on 4.0, so a locked `cgi` is
+  skipped with a note. `minimal` ships on 4.0 too, as 0.9.0 assumed. No
+  0.18.0 gem gets a "does not mirror" note any more, and a gem's
+  `required_ruby_version` is checked against 3.3.14 or 4.0.10, not the series.
+- **README**: linked gems have no gemspec on the canister, so `gem
+  "bigdecimal"` raises there.
+
+## 0.9.1: 18 December 2026
 
 Known Releases: 0.13.0 to 0.18.0. Protocol 7, unchanged: nothing to re-run.
 
