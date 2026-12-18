@@ -71,6 +71,12 @@ module RubyWasmIcInstaller
     # Prepended to Object so every `require` passes through. It records an
     # error that escapes an outermost `require` and comes from an installed
     # gem, then raises it unchanged.
+    #
+    # Object, not Kernel: RubyGems and Zeitwerk wrap `require` later by
+    # aliasing it in Kernel, and an alias taken in a module with something
+    # prepended captures the prepended method, whose `super` then finds no
+    # `require` ("no superclass method", seen on Ruby 4.0). On Object, the
+    # Kernel aliases wrap beneath this one. A spec pins it.
     module RequireRecorder
       private
 

@@ -428,4 +428,33 @@ RSpec.describe RubyWasmIcInstaller::Canister do
       expect(src).to end_with("RubyWasmIcInstaller::Canister.boot! if defined?(IC::DATA_DIR)\n")
     end
   end
+
+  # The fork's note of 18 December 2026: on Ruby 4.0 a `require` wrapper
+  # prepended to Kernel breaks once RubyGems or Zeitwerk aliases `require`
+  # in Kernel afterwards (the alias captures the prepended method, whose
+  # `super` then finds nothing). RequireRecorder is prepended to Object, so a
+  # later Kernel alias wraps beneath it. Run apart, so Kernel stays as it is
+  # here; CI runs it on 3.3, 3.4 and 4.0.
+  it "keeps recording when Kernel's require is aliased and wrapped after the boot, as RubyGems and Zeitwerk do" do
+    lib = File.expand_path("../lib", __dir__)
+    script = <<~RUBY
+      require "ruby_wasm_ic_installer/canister"
+      Object.prepend(RubyWasmIcInstaller::Canister::RequireRecorder)
+      seen = []
+      RubyWasmIcInstaller::Canister.define_singleton_method(:record_require) { |&b| b.call }
+      %i[gems zeitwerk].each do |who|
+        Kernel.module_eval do
+          alias_method :"\#{who}_original_require", :require
+          define_method(:require) { |path| seen << [who, path]; send(:"\#{who}_original_require", path) }
+          private :require
+        end
+      end
+      require "digest"
+      Object.new.send(:require, "set")
+      print seen.map(&:last).uniq.join(" ")
+    RUBY
+    out, err, status = Open3.capture3(RbConfig.ruby, "-I", lib, "-e", script)
+    expect([err, status.success?]).to eq(["", true])
+    expect(out.split).to include("digest", "set")
+  end
 end
